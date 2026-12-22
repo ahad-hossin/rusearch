@@ -87,7 +87,8 @@ pub fn memory() -> u64 {
             let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
             let ok = GetProcessMemoryInfo(p, &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32).is_ok();
             let _ = CloseHandle(p);
-            ok.then_some(c.PrivateUsage as u64)
+            // Wine leaves the private figure empty.
+            ok.then_some(if c.PrivateUsage > 0 { c.PrivateUsage } else { c.WorkingSetSize } as u64)
         }).sum::<u64>() >> 20
     }
 }
@@ -131,7 +132,7 @@ pub fn message(tab: u32, text: &str) {
         "clear" => post(move |a| clear(a, tab, id, &m)),
         "default.browser" => reply(tab, id, become_default().map(|_| json!({})).map_err(|e| e.message())),
         "restart" => { reply(tab, id, Ok(json!({}))); post(|a| { app::restart(); a.quit() }) }
-        _ => post(move |a| { let r = answer(a, tab, &verb, &m); reply(tab, id, r) }),
+        _ => post(move |a| { a.from_page = true; let r = answer(a, tab, &verb, &m); a.from_page = false; reply(tab, id, r) }),
     }
 }
 

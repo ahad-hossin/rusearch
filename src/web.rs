@@ -25,7 +25,9 @@ pub struct View {
     pub shown: bool,
     pub frozen: bool,
     /// Blocks through our own process: private tabs, or extensions switched off.
+    /// This program itself blocks for this page, request by request: no extension does.
     pub soft: bool,
+    filtered: bool,
     pub scripts: Vec<String>,
 }
 
@@ -173,7 +175,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, shown: true, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![] };
+        let mut v = View { ctl, web, shown: true, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -360,7 +362,6 @@ impl View {
                 Ok(())
             });
             web.AddWebResourceRequestedFilter(&h("https://search.invalid/*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
-            if self.soft && b(K::SHIELD) { web.AddWebResourceRequestedFilter(&h("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?; }
             on!(web, add_WebResourceRequested, WebResourceRequestedEventHandler, move |w, a| {
                 let (Some(w), Some(a), Some(env)) = (w, a, env()) else { return Ok(()) };
                 let r = a.Request()?;
@@ -464,6 +465,11 @@ impl View {
     pub fn cdp(&self, method: &str, params: &str, then: impl FnOnce(&mut App, String) + 'static) {
         let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, json| { post(move |a| then(a, json)); Ok(()) }));
         unsafe { let _ = self.web.CallDevToolsProtocolMethod(&h(method), &h(params), &done); }
+    }
+    /// Asks to see every request, where that is how ads are kept out.
+    pub fn filter(&mut self) {
+        if !self.soft || self.filtered || !b(K::SHIELD) { return; }
+        self.filtered = unsafe { self.web.AddWebResourceRequestedFilter(&h("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL) }.is_ok();
     }
     pub fn send(&self, json: &str) { unsafe { let _ = self.web.PostWebMessageAsJson(&h(json)); } }
 

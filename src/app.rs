@@ -160,6 +160,8 @@ pub struct App {
     /// Counts the times the blocker was asked to be written, so an old answer can't undo a new one.
     shield_turn: u32,
     shield_stale: bool,
+    /// The Settings page itself is doing the changing.
+    pub from_page: bool,
     /// Profiles looked at for uBlock Origin since the program began.
     pub ublock_seen: HashSet<String>,
     shield_ready: bool,
@@ -182,7 +184,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, ublock_seen: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, from_page: false, ublock_seen: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -310,7 +312,8 @@ impl App {
     pub fn attach(&mut self, t: u32, ctl: ICoreWebView2Controller) {
         let Some(tab) = self.tabs.get_mut(&t) else { unsafe { let _ = ctl.Close(); } return };
         tab.making = false;
-        let v = match View::new(t, ctl, tab.private) { Ok(v) => v, Err(e) => return self.view_failed(t, e.to_string()) };
+        let mut v = match View::new(t, ctl, tab.private) { Ok(v) => v, Err(e) => return self.view_failed(t, e.to_string()) };
+        v.filter();
         if v.soft {
             if let Some(js) = shield::script(&shield::Config::from_settings(vec![])) { v.at_start(t, &js) }
         }
@@ -374,6 +377,17 @@ impl App {
     fn guarded(&mut self, profile: String, on: bool) {
         if on { self.state.shielded.insert(profile.clone()); } else { self.state.shielded.remove(&profile); }
         self.save_state();
+        if !on && shield::needed(&shield::Config::from_settings(vec![])) {
+            // This Chromium won't take the extension, so the pages are looked after from here.
+            let js = shield::script(&shield::Config::from_settings(vec![]));
+            let these: Vec<u32> = self.tabs.keys().copied().filter(|t| self.profile_of(*t) == profile).collect();
+            for t in these {
+                let Some(v) = self.tabs.get_mut(&t).and_then(|t| t.view.as_mut()).filter(|v| !v.soft) else { continue };
+                v.soft = true;
+                v.filter();
+                if let Some(js) = &js { v.at_start(t, js) }
+            }
+        }
         for t in self.waiting.remove(&profile).unwrap_or_default() { self.load(t); self.ublock_check(t) }
     }
     /// Writes the blocker again from the settings, and swaps it in where it is running.
@@ -881,6 +895,7 @@ impl App {
             let id = t.id;
             let Some(v) = &mut t.view else { continue };
             v.clear_scripts();
+            v.filter();
             if v.soft { if let Some(js) = &shield { v.at_start(id, js) } }
             for js in &js { v.at_start(id, js) }
         }
@@ -1298,6 +1313,8 @@ impl App {
 
     /// Applies a setting that has just changed.
     pub fn changed(&mut self, k: K) {
+        // An open Settings page shows what was changed by a key or a menu.
+        if !self.from_page { for v in self.tabs.values().filter(|t| t.url.starts_with("https://search.invalid/settings")).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"settings\"}") } }
         let key = settings::def(k).key;
         if settings::def(k).restart || (settings::def(k).page == "Memory" && settings::def(k).group == "Chromium" && k != K::LOW_MEM) { self.needs_restart = true; }
         if key.starts_with("shield.") {

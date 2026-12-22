@@ -1,0 +1,55 @@
+# Rusearch
+
+A small, quiet web browser for Windows, written in Rust on top of Chromium. It is a rework of
+[Search](https://github.com/driceroland/Search), a Mac browser by driceroland, with its ideas rebuilt for Windows
+rather than its code translated.
+
+The program is about 2 MB. Chromium comes from WebView2, which Windows 10 and 11 already have and keep up to date,
+so there is no second copy of it on disk or in memory. Everything around the page is drawn natively; no web page
+runs behind the tabs, the address field or an empty tab.
+
+## Starting it
+
+Unpack the download and run `rusearch.exe`. Keep the `extensions` folder beside it: that is where uBlock Origin is.
+Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside the program if you make one.
+
+## What it does
+
+- Tabs down the side or across the top, pins, split view with up to four pages, spaces with their own sign-ins, private tabs
+- One field for addresses, searches, open tabs, bookmarks, history and commands (`Ctrl+L`, `Ctrl+K`)
+- Reading mode, darkening, hiding parts of a page, your own CSS and JavaScript for a site, floating video
+- History, bookmarks (with import), downloads, extensions from the Chrome Web Store
+- Every setting is on `search://settings`, can be edited as text there, and lives in `settings.json`. Every shortcut can be changed
+
+## Blocking
+
+- **uBlock Origin** is included, unmodified, and on from the start. The original is tried first. Chromium is dropping
+  the kind of extension it is, so if your version refuses it, uBlock Origin Lite, by the same author, takes its place.
+  Settings › Privacy says which one is running. A built-in blocker covers the first pages, and anything neither can.
+- **Secure DNS** goes to AdGuard DNS at first, which refuses ads, trackers, malware and phishing before a connection is
+  made. For NextDNS, choose it in Settings and enter your configuration ID. Quad9, Cloudflare, Mullvad, any other address, or
+  Windows' own DNS can be chosen too. The service you choose can see which sites you look up. On a PC managed by an organisation Chromium ignores this.
+- Global Privacy Control, removal of click IDs from links, and HTTPS first
+
+## Memory
+
+Tabs load only when you look at them. One that is left alone is frozen, then its page is closed; it comes back
+where you were. `Settings › Memory` has the times, the most pages kept loaded, and Chromium's own limits. The built-in blocker
+uses less memory than uBlock Origin; change `Block with` if that matters more to you.
+
+## Not carried over from Search
+
+iCloud and Handoff, Keychain and Apple Passwords, the AI features and translation.
+
+## Building
+
+With Rust (MSVC) and the Windows SDK:
+
+    cargo build --release
+    ./tools/fetch-ublock.ps1 target/release/extensions
+    cargo test
+    node tests/e2e.mjs target/release/rusearch.exe
+
+## Licence
+
+MIT, as the original; its notice is in `LICENSE`. uBlock Origin is GPL-3.0 and shipped as a separate file: see `THIRD-PARTY.md`.

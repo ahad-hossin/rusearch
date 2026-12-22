@@ -2,16 +2,27 @@ name: windows
 on:
   push:
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
-      - name: Runtime
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Put the download together
         shell: pwsh
         run: |
-          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' | Select-Object pv | Out-File wv.txt
-          cargo --version | Out-File -Append wv.txt
-          type wv.txt
+          ./tools/fetch-ublock.ps1 dist/Rusearch/extensions
+          Copy-Item target/release/rusearch.exe, LICENSE, THIRD-PARTY.md, README.md dist/Rusearch
+      - name: Try the real program
+        run: node tests/e2e.mjs dist/Rusearch/rusearch.exe
+        timeout-minutes: 6
       - uses: actions/upload-artifact@v4
-        with: { name: out, path: wv.txt }
+        if: always()
+        with: { name: Rusearch-windows-x64, path: dist }
