@@ -48,7 +48,7 @@ impl std::fmt::Display for Combo {
 
 macro_rules! commands {
     ($( $section:literal { $( $id:ident $name:literal $title:literal $($key:literal)?; )* } )*) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum Cmd { $($( $id, )*)* }
         /// command, id, title, section, default key
         pub static COMMANDS: &[(Cmd, &str, &str, &str, &str)] = &[ $($( (Cmd::$id, $name, $title, $section, concat!($($key)?)), )*)* ];
@@ -115,6 +115,11 @@ commands! {
     MoveUp "tabs.moveUp" "Move tab back" "Ctrl+Shift+PageUp";
     MoveDown "tabs.moveDown" "Move tab forward" "Ctrl+Shift+PageDown";
     ToWindow "tabs.toWindow" "Move tab to a new window";
+}
+"Previews" {
+    PreviewOpen "preview.open" "Keep the preview as a tab" "Ctrl+Shift+Enter";
+    PreviewSplit "preview.split" "Put the preview beside the page";
+    PreviewClose "preview.close" "Close the preview";
 }
 "Split view" {
     Split "split.add" "Add a page beside this one" "Alt+N";

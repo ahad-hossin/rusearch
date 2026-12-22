@@ -212,6 +212,9 @@
     const box = document.createElement('div');
     for (const [k, v] of Object.entries({ all: 'initial', display: 'block', position: 'fixed', inset: '0', width: '100%', height: '100%', 'max-width': 'none', 'max-height': 'none', margin: '0', padding: '0', border: '0', 'z-index': '2147483647', overflow: 'hidden', background: dark ? '#1c1c1c' : '#fff' })) box.style.setProperty(k, v, 'important');
     const root = box.attachShadow({ mode: 'closed' });
+    // One scrollbar, the article's.
+    const html = document.documentElement, was = html.style.overflow;
+    html.style.setProperty('overflow', 'hidden', 'important');
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(`
 :host{color-scheme:${dark ? 'dark' : 'light'}}
@@ -249,7 +252,7 @@ table{border-collapse:collapse;font-size:.78em;line-height:1.5}th,td{border-bott
     const had = document.activeElement;
     const end = () => {
       if (!box.isConnected && window[KEY] !== end) return;
-      box.remove();
+      box.remove(); html.style.overflow = was;
       removeEventListener('keydown', key, true); removeEventListener('popstate', end, true);
       try { delete window[KEY]; } catch (e) { }
       if (had && had !== document.body && had.isConnected && had.focus) had.focus({ preventScroll: true });

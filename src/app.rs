@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub enum Job {
@@ -160,6 +161,7 @@ pub struct App {
     /// Counts the times the blocker was asked to be written, so an old answer can't undo a new one.
     shield_turn: u32,
     shield_stale: bool,
+    pub previews: Vec<crate::preview::Preview>,
     /// The Settings page itself is doing the changing.
     pub from_page: bool,
     /// Profiles looked at for uBlock Origin since the program began.
@@ -184,7 +186,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, from_page: false, ublock_seen: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, previews: vec![], from_page: false, ublock_seen: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -253,7 +255,7 @@ impl App {
     pub fn refresh_top(&mut self) { self.top = if b(K::HOME_SITES) { self.history.top_sites(i(K::HOME_COUNT) as usize) } else { vec![] }; }
 
     pub fn repaint(&self, h: isize) { win::invalidate(h) }
-    pub fn repaint_tab(&self, t: u32) { if let Some(t) = self.tabs.get(&t) { win::invalidate(t.win) } }
+    pub fn repaint_tab(&self, t: u32) { win::invalidate(self.home_of(t)) }
     pub fn dirty(&self) { unsafe { SetTimer(Some(hub()), T_SAVE, 1500, None); } }
 
     // ---- engine
@@ -286,6 +288,7 @@ impl App {
         self.repaint_tab(t);
     }
     pub fn shown(&self, t: u32) -> bool {
+        let t = self.preview_parent(t).unwrap_or(t);
         self.tabs.get(&t).is_some_and(|tab| self.panes(tab.win).0.contains(&t))
     }
 
@@ -297,7 +300,8 @@ impl App {
         if tab.view.is_some() || tab.making || (tab.url.is_empty() && tab.newwin.is_none()) { return; }
         tab.making = true;
         tab.loading = 10;
-        web::create(t, HWND(tab.win as *mut _), &profile, tab.private);
+        let private = tab.private;
+        web::create(t, HWND(self.home_of(t) as *mut _), &profile, private);
         self.used.insert(profile);
     }
     pub fn view_failed(&mut self, t: u32, why: String) {
@@ -309,15 +313,17 @@ impl App {
         self.failure = Some(why);
         self.repaint_tab(t);
     }
-    pub fn attach(&mut self, t: u32, ctl: ICoreWebView2Controller) {
-        let Some(tab) = self.tabs.get_mut(&t) else { unsafe { let _ = ctl.Close(); } return };
+    pub fn attach(&mut self, t: u32, ctl: ICoreWebView2Controller, host: HWND) {
+        let Some(tab) = self.tabs.get_mut(&t) else { unsafe { let _ = ctl.Close(); } let host = host.0 as isize; later(move || unsafe { let _ = DestroyWindow(HWND(host as *mut _)); }); return };
         tab.making = false;
-        let mut v = match View::new(t, ctl, tab.private) { Ok(v) => v, Err(e) => return self.view_failed(t, e.to_string()) };
+        let mut v = match View::new(t, ctl, host, tab.private) { Ok(v) => v, Err(e) => return self.view_failed(t, e.to_string()) };
         v.filter();
         if v.soft {
             if let Some(js) = shield::script(&shield::Config::from_settings(vec![])) { v.at_start(t, &js) }
         }
         for js in self.sites.scripts() { v.at_start(t, &js) }
+        if let Some(js) = crate::preview::script(tab.pinned) { v.at_start(t, &js) }
+        if b(K::LITE) { v.at_start(t, crate::preview::MEMORY) }
         if tab.muted { v.mute(true) }
         let soft = v.soft;
         tab.view = Some(v);
@@ -328,7 +334,7 @@ impl App {
             }
         } else if soft { self.load(t) } else { self.guard(t) }
         self.place(win);
-        if self.current() == Some(t) && self.panel.is_none() { if let Some(v) = self.view(t) { v.focus() } }
+        if self.current().map(|c| self.over(c)) == Some(t) && self.panel.is_none() { if let Some(v) = self.view(t) { v.focus() } }
         self.limit_live(win);
         self.sweeping();
         self.repaint(win);
@@ -453,6 +459,7 @@ impl App {
     }
     /// Opens an address from a page: after it or at the end, in front or behind.
     pub fn open_from(&mut self, from: u32, url: &str, front: bool) -> u32 {
+        let from = self.preview_parent(from).unwrap_or(from);
         let Some((h, private)) = self.tabs.get(&from).map(|t| (t.win, t.private)) else { return self.open_in_front(url) };
         // Several opened in a row keep their order.
         let after = if is(K::LINK_AT, "after") {
@@ -552,6 +559,8 @@ impl App {
     }
 
     pub fn close_tab(&mut self, t: u32) {
+        if self.preview_parent(t).is_some() { return self.preview_close(t); }
+        self.drop_previews(t);
         let Some(tab) = self.tabs.get(&t) else { return };
         let h = tab.win;
         if self.active(h) == Some(t) && self.panel.as_ref().is_some_and(|p| p.win == h) { self.close_panel(); }
@@ -584,7 +593,8 @@ impl App {
         self.dirty();
     }
     /// Drops a tab and its page, and nothing else.
-    fn forget(&mut self, t: u32) {
+    pub fn forget(&mut self, t: u32) {
+        if self.previews.iter().any(|p| p.parent == t) { self.drop_previews(t); }
         if self.find.as_ref().is_some_and(|f| f.0 == t) { self.find = None; }
         let Some(mut tab) = self.tabs.remove(&t) else { return };
         if let Some((_, d)) = tab.newwin.take() { unsafe { let _ = d.Complete(); } }
@@ -624,6 +634,7 @@ impl App {
     pub fn move_tab(&mut self, t: u32, h: isize, before: Option<u32>) {
         let Some(from) = self.tabs.get(&t).map(|t| t.win) else { return };
         if from != h {
+            self.drop_previews(t);
             let next = self.tabs_of(from).into_iter().filter(|x| *x != t).max_by_key(|x| self.tabs[x].seen);
             let was = self.active(from) == Some(t);
             if let Some(w) = self.win_mut(from) { w.drop_tab(t) }
@@ -631,7 +642,7 @@ impl App {
             if let Some(tab) = self.tabs.get_mut(&t) {
                 tab.win = h;
                 tab.space = space;
-                if let Some(v) = &tab.view { unsafe { let _ = v.ctl.SetParentWindow(HWND(h as *mut _)); } }
+                if let Some(v) = &tab.view { v.move_to(HWND(h as *mut _)) }
             }
             if self.win(from).is_some_and(|w| w.order.is_empty()) { win::close(from) }
             else if was { match next { Some(n) => self.activate(n), None => self.new_tab(from, false) } }
@@ -837,7 +848,7 @@ impl App {
     }
     pub fn escape(&mut self, t: u32) {
         let Some(h) = self.tabs.get(&t).map(|t| t.win) else { return };
-        if self.panel.is_some() { self.close_panel() } else if self.tabs[&t].loading > 0 { if let Some(v) = self.view(t) { unsafe { let _ = v.web.Stop(); } } } else { self.repaint(h) }
+        if self.panel.is_some() { self.close_panel() } else if self.preview_parent(t).is_some() || self.over(t) != t { self.preview_close(t) } else if self.tabs[&t].loading > 0 { if let Some(v) = self.view(t) { unsafe { let _ = v.web.Stop(); } } } else { self.repaint(h) }
     }
     pub fn page_full(&mut self, t: u32, on: bool) {
         let Some(h) = self.tabs.get(&t).map(|t| t.win) else { return };
@@ -875,6 +886,15 @@ impl App {
         id
     }
     pub fn picker_said(&mut self, t: u32, json: &str) {
+        if json.starts_with("{\"preview\"") && json.len() < 70_000 {
+            // Only for someone at the keyboard or mouse, whatever the page says.
+            let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+            let fresh = unsafe { GetLastInputInfo(&mut l).as_bool() && windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(l.dwTime) < 3000 };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+            let n = |k: &str| v[k].as_f64().unwrap_or(0.0).clamp(0.0, 32000.0) as f32;
+            if fresh && !is(K::PREVIEW, "off") || self.tabs.get(&t).is_some_and(|t| t.pinned) && fresh { self.preview(t, v["preview"].as_str().unwrap_or(""), n("x"), n("y")) }
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(&t).filter(|t| t.picking) else { return };
         let Some(site) = address::site(&tab.url) else { return };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
@@ -898,6 +918,8 @@ impl App {
             v.filter();
             if v.soft { if let Some(js) = &shield { v.at_start(id, js) } }
             for js in &js { v.at_start(id, js) }
+            if let Some(js) = crate::preview::script(t.pinned) { v.at_start(id, &js) }
+            if b(K::LITE) { v.at_start(id, crate::preview::MEMORY) }
         }
     }
 
@@ -971,6 +993,8 @@ impl App {
     }
     pub fn sleep(&mut self, t: u32) {
         if self.shown(t) { return; }
+        if self.preview_parent(t).is_some() { return self.drop_previews(t); }
+        self.drop_previews(t);
         if self.find.as_ref().is_some_and(|f| f.0 == t) { self.find = None; }
         if let Some(tab) = self.tabs.get_mut(&t) { if let Some(v) = tab.view.take() { v.close() } tab.loading = 0; tab.sound = false; }
         self.repaint_tab(t);
@@ -1176,7 +1200,9 @@ impl App {
     pub fn run(&mut self, c: Cmd) {
         use Cmd::*;
         let Some(h) = self.front() else { return };
-        let t = self.active(h);
+        // What is said to a page is said to the preview, when there is one over it.
+        let t = self.active(h).map(|t| if matches!(c, CloseTab | Back | Forward | Reload | Reload2 | ReloadHard | Stop | ZoomIn | ZoomOut | ZoomReset | CopyAddress | CopyMarkdown | Print | SavePage | SavePdf | Bookmark
+            | DevTools | Reader | Darken | Mute | PreviewOpen | PreviewSplit | PreviewClose) { self.over(t) } else { t });
         let web = |a: &App| t.and_then(|t| a.view(t)).map(|v| v.web.clone());
         match c {
             NewTab => self.new_tab(h, false),
@@ -1186,6 +1212,9 @@ impl App {
             OpenFile => later(move || if let Some(p) = win::pick(h, false, None) { post(move |a| if let Some(u) = address::url_from(&p) { a.open_in_front(&u); }) }),
             CloseTab => if let Some(t) = t { self.close_tab(t) },
             CloseWindow => win::close(h),
+            PreviewOpen => if let Some(t) = t { self.preview_keep(t) },
+            PreviewSplit => if let Some(t) = t { self.preview_split(t) },
+            PreviewClose => if let Some(t) = t { self.preview_close(t) },
             Reopen => self.reopen(),
             Quit => self.ask_quit(),
             Print => if let Some(w) = web(self) { unsafe { match windows::core::Interface::cast::<ICoreWebView2_16>(&w) { Ok(w) => { let _ = w.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER); } Err(_) => { if let Some(v) = t.and_then(|t| self.view(t)) { v.script("print()") } } } } },
@@ -1255,7 +1284,7 @@ impl App {
                 self.move_tab(t, h, before);
             },
             ToWindow => if let Some(t) = t { self.to_window(t, None) },
-            Split => if let Some(t) = t { self.split_with(t, "") },
+            Split => if let Some(t) = t { if self.over(t) != t { self.preview_split(t) } else { self.split_with(t, "") } },
             Unsplit => { if let (Some(w), Some(t)) = (self.win_mut(h), t) { w.splits.retain(|(s, _)| !s.contains(&t)); } self.wake_panes(h); self.dirty() }
             FocusLeft => self.focus_pane(-1),
             FocusRight => self.focus_pane(1),
@@ -1297,7 +1326,7 @@ impl App {
     pub fn can_back(&self, t: u32) -> bool {
         self.tabs.get(&t).is_some_and(|t| t.view.as_ref().is_some_and(|v| v.can(true)) || !t.past.is_empty() || t.opener.is_some_and(|o| self.tabs.contains_key(&o) && !t.url.is_empty()))
     }
-    pub fn pin(&mut self, t: u32) { if let Some(t) = self.tabs.get_mut(&t) { if !t.url.is_empty() { t.pinned = !t.pinned } } self.repaint_tab(t); self.dirty() }
+    pub fn pin(&mut self, t: u32) { if let Some(t) = self.tabs.get_mut(&t) { if !t.url.is_empty() { t.pinned = !t.pinned } } self.renew_scripts(); self.repaint_tab(t); self.dirty() }
     pub fn mute(&mut self, t: u32) { if let Some(t) = self.tabs.get_mut(&t) { t.muted = !t.muted; if let Some(v) = &t.view { v.mute(t.muted) } } self.repaint_tab(t) }
     pub fn rename(&mut self, t: u32) { let Some(tab) = self.tabs.get(&t) else { return }; let n = self.label(tab); self.ask(Ask::Rename(t), &n, "Empty for the page's own title") }
     pub fn rename_space(&mut self, id: u32) { let n = self.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(); self.ask(Ask::RenameSpace(id), &n, "Name the space") }
@@ -1324,6 +1353,8 @@ impl App {
         }
         if k == K::GPC || k == K::CLICK_IDS { self.renew_shield(); self.renew_scripts() }
         if k == K::FONT || k == K::FONT_SZ { draw::font_changed() }
+        if k == K::PREVIEW || k == K::PREVIEW_PINS { self.renew_scripts() }
+        if k == K::MOTION { crate::motion::forget() }
         if k == K::THEME { draw::refresh_theme(); }
         if k == K::HOME_IMAGE || k == K::HOME_BG { self.wall = None }
         if k == K::HOME_SITES || k == K::HOME_COUNT { self.refresh_top() }

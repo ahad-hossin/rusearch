@@ -54,7 +54,7 @@ struct Ui {
     /// No DWM corners and border: Windows 10.
     plain: Cell<bool>,
     items: RefCell<Vec<Item>>, selected: Cell<Option<usize>>, hot: Cell<Option<usize>>, pressed: Cell<Option<usize>>,
-    top: Cell<usize>, shown: Cell<usize>, wheel: Cell<i32>, pointer: Cell<(i32, i32)>, tracking: Cell<bool>,
+    top: Cell<usize>, shown: Cell<usize>, wheel: Cell<i32>, pointer: Cell<(i32, i32)>, tracking: Cell<bool>, born: Cell<Option<std::time::Instant>>,
     hint: RefCell<String>, note: RefCell<String>,
     /// Text we set ourselves isn't news.
     quiet: Cell<bool>,
@@ -66,6 +66,8 @@ struct Ui {
     on_event: Cell<fn(Event)>, on_key: Cell<fn(u16) -> bool>,
 }
 
+/// The timer while it fades in.
+const FADE: usize = 2;
 const NONE: Palette = Palette { frame: 0, ground: 0, ink: 0, muted: 0, wash: 0, hover: 0, hairline: 0, accent: 0 };
 
 thread_local! {
@@ -78,7 +80,7 @@ thread_local! {
         top: Cell::new(0), shown: Cell::new(0), wheel: Cell::new(0), pointer: Cell::new((0, 0)), tracking: Cell::new(false),
         hint: RefCell::new(String::new()), note: RefCell::new(String::new()),
         quiet: Cell::new(false), empty: Cell::new(true), adding: Cell::new(false), completable: Cell::new(false),
-        composing: Cell::new(false), half: Cell::new(false), tail: Cell::new(None),
+        composing: Cell::new(false), half: Cell::new(false), tail: Cell::new(None), born: Cell::new(None),
         on_event: Cell::new(|_| {}), on_key: Cell::new(|_| false),
     } };
 }
@@ -120,6 +122,8 @@ pub fn open(o: &Open) {
         u.put_text(o.text);
         let end = u.len();
         u.select(if o.select_all { 0 } else { end }, end);
+        let fresh = !IsWindowVisible(hwnd).as_bool() && crate::motion::on();
+        if fresh { u.fade(0.0); u.born.set(Some(std::time::Instant::now())); SetTimer(Some(hwnd), FADE, 8, None); }
         let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         let _ = SetActiveWindow(hwnd);
         let _ = SetFocus(Some(u.edit.get()));
@@ -484,6 +488,23 @@ impl Ui {
         draw::trim();
     }
 
+    /// Comes in over a moment. Layered only while it does.
+    fn fade(&self, f: f32) {
+        let hwnd = self.hwnd.get();
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let layered = WS_EX_LAYERED.0 as isize;
+            if f >= 1.0 {
+                self.born.set(None);
+                let _ = KillTimer(Some(hwnd), FADE);
+                if style & layered != 0 { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !layered); self.redraw(); }
+                return;
+            }
+            if style & layered == 0 { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layered); }
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), (crate::motion::ease(f) * 255.0) as u8, LWA_ALPHA);
+        }
+    }
+
     fn dismiss(&self, give_back: bool) {
         if self.mode.get().is_none() { return; }
         self.close(give_back);
@@ -511,8 +532,8 @@ impl Ui {
                 let Some(r) = self.row_rect(i).map(Rect::from) else { continue };
                 if !c.sees(r) { continue; }
                 let radius = (settings::i(K::RADIUS) as f32 * k).min(r.h() / 2.0);
-                if self.selected.get() == Some(i) { c.round(r, radius, p.wash, 1.0) }
-                else if self.hot.get() == Some(i) { c.round(r, radius, p.wash, 0.5) }
+                if self.selected.get() == Some(i) { c.round(r, radius, p.ink, 0.07) }
+                else if self.hot.get() == Some(i) { c.round(r, radius, p.ink, 0.035) }
                 let gap = 10.0 * k;
                 let mut left = pad + 8.0 * k;
                 if let Some(icon) = item.icon { glyph(icon, left, r.t, r.h(), p.muted); }
@@ -618,6 +639,7 @@ extern "system" fn window(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         match msg {
             WM_PAINT => u.draw(),
             WM_ERASEBKGND => return LRESULT(1),
+            WM_TIMER if wp.0 == FADE => u.fade(u.born.get().map_or(1.0, |b| b.elapsed().as_secs_f32() / crate::motion::secs(120.0))),
             WM_CTLCOLOREDIT => {
                 let (dc, p) = (HDC(wp.0 as *mut _), u.pal.get());
                 SetTextColor(dc, bgr(p.ink));

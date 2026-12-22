@@ -17,6 +17,9 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 
 - Tabs down the side or across the top, pins, split view with up to four pages, spaces with their own sign-ins, private tabs
 - One field for addresses, searches, open tabs, bookmarks, history and commands (`Ctrl+L`, `Ctrl+K`)
+- Link previews: `Alt` and a click opens the page in a card over the one you're on. Close it, keep it as a tab, or put it beside
+  the page. `Settings › Tabs › Previews` can make it a plain click, for other sites or for every link
+- Movement you can speed up, slow down or turn off. It follows Windows' own animation setting
 - Reading mode, darkening, hiding parts of a page, your own CSS and JavaScript for a site, floating video
 - History, bookmarks (with import), downloads, extensions from the Chrome Web Store
 - Every setting is on `search://settings`, can be edited as text there, and lives in `settings.json`. Every shortcut can be changed
@@ -34,7 +37,19 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 ## Memory
 
 Tabs load only when you look at them. One that is left alone is frozen, then its page is closed; it comes back
-where you were. `Settings › Memory` has the times, the most pages kept loaded, and Chromium's own limits. The built-in blocker
+where you were. Pages of one site share a process, and Chromium runs in its lean mode, meant for small machines.
+
+Ten test sites, all kept loaded, in Chrome 159 on Linux (private memory, medians, few runs; not yet measured on Windows):
+
+| | 1 page | 5 | 10 |
+|---|---|---|---|
+| Chromium as it comes | 510 MB | 944 MB | 1522 MB |
+| With Rusearch's switches | 395 MB | 678 MB | 828 MB |
+
+In normal use far less is loaded: at most four pages, and hidden ones are unloaded after five minutes. The price is that scripts
+which allocate a great deal run slower, by about half in one test. Turn `Lean mode` off if a heavy web app feels slow.
+
+`Settings › Memory` has the times, the most pages kept loaded, and Chromium's own limits. The built-in blocker
 uses less memory than uBlock Origin; change `Block with` if that matters more to you.
 
 ## Not carried over from Search

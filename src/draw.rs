@@ -352,6 +352,15 @@ impl Canvas<'_> {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL)
         }
     }
+    /// A letter with its ink, not its line, in the middle of the box.
+    pub fn letter(&self, text: &str, r: Rect, style: &Style) {
+        let off = (|| unsafe {
+            let f = self.s.format(style)?;
+            let o = self.s.dwrite.CreateTextLayout(&wide(text), &f, r.w(), r.h())?.GetOverhangMetrics()?;
+            Ok::<_, windows::core::Error>(((o.right - o.left) / 2.0, (o.bottom - o.top) / 2.0))
+        })().unwrap_or_default();
+        self.text(text, r.offset(-off.0, -off.1), style)
+    }
     /// Stretched to the box.
     pub fn image(&self, b: &Bitmap, r: Rect, alpha: f32) { self.part(b, Rect::new(0.0, 0.0, b.w as f32, b.h as f32), r, alpha) }
     /// Fills the box, cropped evenly.
@@ -382,6 +391,17 @@ impl Canvas<'_> {
             let all = Rect::new(dst.l + (x0 as f32 - src.l) / kx, dst.t + (y0 as f32 - src.t) / ky,
                 dst.l + (x1 as f32 - src.l) / kx, dst.t + (y1 as f32 - src.t) / ky);
             self.clip(dst, || self.rt.DrawBitmap(&image, Some(&all.d2d()), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None));
+        }
+    }
+    /// Paints over what is outside rounded corners.
+    pub fn corners(&self, r: Rect, radius: f32, color: u32) {
+        unsafe {
+            let g = (|| -> Result<ID2D1GeometryGroup> {
+                let a: ID2D1Geometry = self.s.d2d.CreateRectangleGeometry(&r.inset(-1.0).d2d())?.cast()?;
+                let b: ID2D1Geometry = self.s.d2d.CreateRoundedRectangleGeometry(&rounded(r, radius))?.cast()?;
+                self.s.d2d.CreateGeometryGroup(D2D1_FILL_MODE_ALTERNATE, &[Some(a), Some(b)])
+            })();
+            if let Ok(g) = g { self.rt.FillGeometry(&g, self.ink(color, 1.0), None) }
         }
     }
     pub fn clip(&self, r: Rect, f: impl FnOnce()) {
@@ -465,14 +485,14 @@ fn rounded(r: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Back, Forward, Reload, Stop, Close, Plus, Min, Max, Restore, Bookmark, BookmarkFilled, History, Download, Settings,
-    Sound, Muted, Lock, Unlocked, Shield, Private, Search, Tab, Pin, Split, Moon, Puzzle,
+    Sound, Muted, Lock, Unlocked, Shield, Private, Search, Tab, Pin, Split, Moon, Puzzle, Expand,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 26] = [
+    pub const ALL: [Icon; 27] = [
         Icon::Back, Icon::Forward, Icon::Reload, Icon::Stop, Icon::Close, Icon::Plus, Icon::Min, Icon::Max, Icon::Restore,
         Icon::Bookmark, Icon::BookmarkFilled, Icon::History, Icon::Download, Icon::Settings, Icon::Sound, Icon::Muted, Icon::Lock,
-        Icon::Unlocked, Icon::Shield, Icon::Private, Icon::Search, Icon::Tab, Icon::Pin, Icon::Split, Icon::Moon, Icon::Puzzle,
+        Icon::Unlocked, Icon::Shield, Icon::Private, Icon::Search, Icon::Tab, Icon::Pin, Icon::Split, Icon::Moon, Icon::Puzzle, Icon::Expand,
     ];
     /// A path in a 24 by 24 box, and whether it is filled.
     fn path(self) -> (&'static str, bool) {
@@ -501,6 +521,7 @@ impl Icon {
             Icon::Tab => "M 4 5 L 20 5 L 20 19 L 4 19 Z M 4 10 L 20 10",
             Icon::Pin => "M 8.5 4 L 15.5 4 M 9.5 4 L 9.5 10.5 L 6.5 14.5 L 17.5 14.5 L 14.5 10.5 L 14.5 4 M 12 14.5 L 12 20.5",
             Icon::Split => "M 4 5 L 20 5 L 20 19 L 4 19 Z M 12 5 L 12 19",
+            Icon::Expand => "M 14 4 L 20 4 L 20 10 M 20 4 L 13.5 10.5 M 10 20 L 4 20 L 4 14 M 4 20 L 10.5 13.5",
             Icon::Moon => "M 20 14 A 8.3 1 1 10 4 A 6.6 0 0 20 14 Z",
             Icon::Puzzle => "M 5 8 L 9 8 A 2.6 1 1 14 8 L 18 8 L 18 12 A 2.6 1 1 18 17 L 18 20.5 L 5 20.5 L 5 16.5 A 2.4 0 1 5 12 Z",
         };

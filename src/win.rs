@@ -8,6 +8,7 @@ use crate::draw::{self, Align, Canvas, Icon, Palette, Rect, Style};
 use crate::keys::Cmd;
 use crate::panel::Mode;
 use crate::settings::{self, b, i, is, s, K};
+use crate::motion::{self, Motion};
 use crate::{address, store, web};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -27,8 +28,10 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS: PCWSTR = w!("Rusearch");
+/// The window's timer while something on it moves.
+const FRAME: usize = 1;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Hit {
     Frame, Tab(u32), CloseTab(u32), Sound(u32), NewTab, Run(Cmd), Address, Min, Max, Close, Space(u32), SideEdge, Divider(usize), Strip, Site(usize), Field(u32), Runtime,
 }
@@ -53,6 +56,7 @@ pub struct Win {
     drag: Option<u32>,
     before_full: Option<(isize, WINDOWPLACEMENT)>,
     tracking: bool,
+    pub motion: Motion,
 }
 
 impl Win {
@@ -66,7 +70,7 @@ impl Win {
 }
 
 #[derive(Default)]
-struct Layout { cells: Vec<(Hit, Rect)>, column: Rect, bar: Rect, page: Rect, panes: Vec<(u32, Rect)>, list: Rect, list_h: f32, top: bool, narrow: bool }
+struct Layout { cells: Vec<(Hit, Rect)>, column: Rect, bar: Rect, page: Rect, panes: Vec<(u32, Rect)>, list: Rect, list_h: f32, top: bool, narrow: bool, round: f32 }
 
 thread_local! { static USED: Cell<u64> = const { Cell::new(0) }; }
 fn tick() -> u64 { USED.with(|u| { u.set(u.get() + 1); u.get() }) }
@@ -89,19 +93,26 @@ fn layout(a: &App, w: &Win) -> Layout {
     let hidden = (w.folded || w.full || b(K::AUTOHIDE)) && !w.popup;
     let bar_on = (b(K::TOOLBAR) || w.popup) && !w.full;
     let bar_h = px(K::BAR_H);
-    let (cw, ch) = ((44.0 * z).round(), bar_h.min((40.0 * z).round()));
+    let (cw, ch) = ((42.0 * z).round(), bar_h.min((36.0 * z).round()));
+    // How far out the column is: all the way or not at all, but for a moment in between.
+    let f = if w.popup { 1.0 } else { let to = if hidden && !w.peek { 0.0 } else { 1.0 }; if motion::on() { w.motion.side.unwrap_or(to) } else { to } };
+    let out = !w.popup && (hidden || f < 1.0) && f > 0.0;
+    let strip = (4.0 * z).round();
+    // On the move, or out for a moment, the column slides the page aside instead of making it lay itself out again.
+    let mut aside = 0.0;
     let caption = |l: &mut Layout, r: Rect| {
         for (n, x) in [Hit::Min, Hit::Max, Hit::Close].into_iter().enumerate() { l.cells.push((x, Rect::at(r.r - cw * (3 - n) as f32, r.t, cw, ch))); }
     };
     let row = a.row(w);
     let pins: Vec<u32> = row.iter().copied().filter(|t| a.tabs[t].pinned).collect();
     let rest: Vec<u32> = row.iter().copied().filter(|t| !a.tabs[t].pinned).collect();
-    let btn = (30.0 * z).round();
+    let btn = (28.0 * z).round().min(bar_h);
     let nav = [Hit::Run(Cmd::Back), Hit::Run(Cmd::Forward), Hit::Run(Cmd::Reload)];
 
+    let nav_here = bar_on && !hidden && !w.popup && !l.top && !right && !b(K::COMPACT) && px(K::SIDE_W) > btn * 3.0 + 16.0 * z;
+
     if !w.popup {
-        if hidden && !w.peek {
-            let strip = (4.0 * z).round();
+        if f <= 0.0 {
             let r = if l.top { page.t += strip; Rect { b: strip, ..whole } } else if right { page.r -= strip; Rect { l: whole.r - strip, ..whole } } else { page.l += strip; Rect { r: strip, ..whole } };
             l.cells.push((Hit::Strip, r));
         } else if l.top {
@@ -127,7 +138,9 @@ fn layout(a: &App, w: &Win) -> Layout {
             for t in &rest { tab_cells(&mut l, a, w, *t, Rect::at(x, cy(th), each, th), z); x += each + gap; }
             if b(K::NEWTAB_BTN) { l.cells.push((Hit::NewTab, Rect::at(x.min(end), cy(btn), btn, btn))); }
             caption(&mut l, col);
-            page.t += bar_h;
+            aside = if out { (bar_h * f).max(strip) } else { bar_h };
+            page.t += aside;
+            slid(&mut l, 0.0, -bar_h * (1.0 - f));
         } else {
             l.narrow = b(K::COMPACT);
             let width = if l.narrow { (56.0 * z).round() } else { px(K::SIDE_W).min(whole.w() * 0.7) };
@@ -143,6 +156,8 @@ fn layout(a: &App, w: &Win) -> Layout {
                 else if width > cw * 3.0 + btn * 3.0 + 8.0 * z { for (n, x) in nav.into_iter().enumerate() { l.cells.push((x, r.offset(n as f32 * btn, 0.0))); } }
             }
             if caption_here { caption(&mut l, col) }
+            // In the space over the tabs, which would otherwise be empty.
+            else if nav_here { for (n, x) in nav.into_iter().enumerate() { l.cells.push((x, Rect::at(col.l + m + n as f32 * btn, col.t + ((bar_h - btn) / 2.0).round(), btn, btn))) } }
             let gap = (6.0 * z).round();
             if !pins.is_empty() {
                 let ph = px(K::PIN_H);
@@ -155,13 +170,13 @@ fn layout(a: &App, w: &Win) -> Layout {
             }
             let mut bottom = col.b - m;
             if b(K::FOOT) {
-                let foot: &[Cmd] = if l.narrow { &[Cmd::Settings] } else { &[Cmd::Settings, Cmd::Bookmarks, Cmd::History, Cmd::Downloads] };
+                let foot: &[Cmd] = if l.narrow { &[Cmd::Settings] } else { &[Cmd::Settings, Cmd::Downloads] };
                 bottom -= btn;
                 for (n, c) in foot.iter().enumerate() { l.cells.push((Hit::Run(*c), Rect::at(if l.narrow { col.l + (width - btn) / 2.0 } else { col.l + m + n as f32 * btn }, bottom, btn, btn))); }
             }
             if a.spaces.len() > 1 {
                 let d = 18.0 * z;
-                if l.narrow || !b(K::FOOT) || width < m * 2.0 + btn * 4.0 + d * a.spaces.len() as f32 {
+                if l.narrow || !b(K::FOOT) || width < m * 2.0 + btn * 2.0 + d * a.spaces.len() as f32 {
                     bottom -= d;
                     let total = d * a.spaces.len() as f32;
                     for (n, s) in a.spaces.iter().enumerate() { l.cells.push((Hit::Space(s.id), Rect::at(col.l + (width - total) / 2.0 + n as f32 * d, bottom, d, d))); }
@@ -180,10 +195,11 @@ fn layout(a: &App, w: &Win) -> Layout {
             if extra > 0 { l.cells.push((Hit::NewTab, Rect { l: col.l + m, t: y, r: col.r - m, b: y + rh })); }
             let e = 3.0 * z;
             if !l.narrow { l.cells.push((Hit::SideEdge, if right { Rect { r: col.l + e, ..col } } else { Rect { l: col.r - e, ..col } })); }
-            if right { page.r -= width } else { page.l += width }
+            aside = if out { (width * f).max(strip) } else { width };
+            if right { page.r -= aside } else { page.l += aside }
+            slid(&mut l, if right { width } else { -width } * (1.0 - f), 0.0);
         }
     }
-    let out = hidden && w.peek;
     if bar_on {
         let bar = Rect { b: page.t + bar_h, ..page };
         l.bar = bar;
@@ -192,19 +208,29 @@ fn layout(a: &App, w: &Win) -> Layout {
         if l.top && !hidden || right && !l.narrow && !hidden { } else { caption(&mut l, bar); end = bar.r - cw * 3.0 - 6.0 * z; }
         let y = bar.t + (bar_h - btn) / 2.0;
         let mut x = bar.l + 6.0 * z;
-        for n in nav { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn }
-        if !w.popup { end -= btn; l.cells.push((Hit::Run(Cmd::Bookmark), Rect::at(end, y, btn, btn))); end -= btn; l.cells.push((Hit::Run(Cmd::ShieldSite), Rect::at(end, y, btn, btn))); }
-        l.cells.push((Hit::Address, Rect { l: x + 6.0 * z, t: bar.t + 5.0 * z, r: end - 6.0 * z, b: bar.b - 5.0 * z }));
+        if !nav_here { for n in nav { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn } }
+        let ah = (bar_h - 8.0 * z).min(30.0 * z).round();
+        let field = Rect { l: x + 4.0 * z, t: bar.t + ((bar_h - ah) / 2.0).round(), r: end - 4.0 * z, b: bar.t + ((bar_h - ah) / 2.0).round() + ah };
+        // No wider than an address needs; what is left is for moving the window by.
+        let wide = field.w().min(620.0 * z);
+        let mid = ((bar.l + bar.r - wide) / 2.0).clamp(field.l, field.r - wide).round();
+        let field = Rect { l: mid, r: mid + wide, ..field };
+        l.cells.push((Hit::Address, field));
+        let small = ah - 4.0 * z;
+        if !w.popup && field.w() > small * 5.0 { for (n, c) in [Cmd::Bookmark, Cmd::ShieldSite].into_iter().enumerate() { l.cells.push((Hit::Run(c), Rect::at(field.r - 2.0 * z - small * (n + 1) as f32, field.t + 2.0 * z, small, small))); } }
         page.t += bar_h;
     }
     if b(K::CARD) && !w.popup && !w.full {
         let g = px(K::CARD_GAP);
-        page = Rect { l: page.l + if l.column.r <= page.l && !out { 0.0 } else { g }, t: page.t + if l.bar.is_empty() && !l.top { g } else { 0.0 }, r: page.r - g, b: page.b - g };
+        let near = !l.column.is_empty() && !l.top;
+        let left = if near && !right { g * (1.0 - f) } else { g };
+        let side = if near && right { g * (1.0 - f) } else { g };
+        page = Rect { l: page.l + left, t: page.t + if l.bar.is_empty() && !(l.top && f >= 1.0) { g } else { 0.0 }, r: page.r - side, b: page.b - g };
+        l.round = px(K::CARD_R);
     }
-    // Out for a moment, the column slides the page aside instead of making it lay itself out again.
     if out {
-        let strip = (4.0 * z).round();
-        if l.top { page.b += l.column.h() - strip } else if right { page.l -= l.column.w() - strip } else { page.r += l.column.w() - strip }
+        let by = aside - strip;
+        if l.top { page.b += by } else if right { page.l -= by } else { page.r += by }
     }
     l.page = page;
     let (ids, ratios) = a.panes(w.id);
@@ -222,6 +248,14 @@ fn layout(a: &App, w: &Win) -> Layout {
     l
 }
 
+/// Moves the column and all that is on it.
+fn slid(l: &mut Layout, x: f32, y: f32) {
+    if x == 0.0 && y == 0.0 { return; }
+    for (_, r) in &mut l.cells { *r = r.offset(x, y); }
+    l.column = l.column.offset(x, y);
+    l.list = l.list.offset(x, y);
+}
+
 fn tab_cells(l: &mut Layout, a: &App, w: &Win, t: u32, r: Rect, z: f32) {
     let seen = r.intersect(&l.list);
     if seen.is_empty() { return; }
@@ -236,8 +270,8 @@ fn tab_cells(l: &mut Layout, a: &App, w: &Win, t: u32, r: Rect, z: f32) {
 }
 
 fn field(r: Rect, z: f32) -> Rect {
-    let w = (560.0 * z).min(r.w() - 32.0 * z);
-    Rect::at(r.l + (r.w() - w) / 2.0, r.t + (r.h() * 0.3).round(), w, (44.0 * z).round())
+    let w = (520.0 * z).min(r.w() - 32.0 * z);
+    Rect::at(r.l + (r.w() - w) / 2.0, r.t + (r.h() * 0.3).round(), w, (40.0 * z).round())
 }
 fn home_cells(l: &mut Layout, a: &App, t: u32, r: Rect, z: f32) {
     let tab = &a.tabs[&t];
@@ -275,7 +309,16 @@ fn paint(h: isize) {
         }
         let most = (l.list_h - if l.top { l.list.w() } else { l.list.h() }).max(0.0);
         a.wins[at].scroll = a.wins[at].scroll.clamp(0.0, most);
-        let l = layout(a, &a.wins[at]);
+        let mut l = layout(a, &a.wins[at]);
+        let mut motion = std::mem::take(&mut a.wins[at].motion);
+        let w = &a.wins[at];
+        let sides = if (w.folded || w.full || b(K::AUTOHIDE)) && !w.peek { 0.0 } else { 1.0 };
+        let spaces: Vec<u32> = a.spaces.iter().map(|s| s.id).collect();
+        let live = a.cycling(h).or(act);
+        let moving = motion.step(&mut l.cells, motion::Now { top: l.top, scroll: w.scroll, z: dpi(h) as f32 / 96.0, live, hover: w.hover, space: (w.space, spaces.iter().position(|s| *s == w.space).unwrap_or(0)), spaces: &spaces,
+            load: act.and_then(|t| a.tabs.get(&t)).map_or(0.0, |t| t.loading as f32 / 100.0), pinned: &|t| a.tabs[&t].pinned });
+        if *motion.side.get_or_insert(sides) != sides || moving { unsafe { SetTimer(Some(hw(h)), FRAME, 8, None); } }
+        a.wins[at].motion = motion;
         let mut icons = HashMap::new();
         if is(K::GLYPH, "icon") {
             for (x, _) in &l.cells { if let Hit::Tab(t) = x { let u = a.tabs[t].url.clone(); if let Some(i) = a.icon(&u) { icons.insert(*t, i); } } }
@@ -316,21 +359,33 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
     let size = i(K::FONT_SZ) as f32 * z;
     let ink = Style::new(size, p.ink);
     c.fill(client(w.id), p.frame);
-    if !b(K::CARD) && !l.column.is_empty() && l.bar.is_empty() {
-        if l.top { c.line(l.column.l, l.column.b - 0.5, l.column.r, l.column.b - 0.5, 1.0, p.hairline) }
+    let m = &w.motion;
+    for (t, r) in &l.panes {
+        draw_pane(a, *t, *r, c, &p, z, l.round);
+        // The page's window has corners cut in whole pixels; this line runs smoothly round them.
+        let front = l.panes.len() > 1 && Some(*t) == act;
+        if front { c.stroke_round(r.inset(-0.75 * z), l.round + 0.75 * z, p.accent, 1.0, 1.5 * z) }
+        else if l.round > 0.0 || l.panes.len() > 1 { c.stroke_round(r.inset(-0.5), l.round + 0.5, edge(&p), 1.0, 1.0) }
     }
-    if l.panes.len() > 1 { if let Some((_, r)) = l.panes.iter().find(|(t, _)| Some(*t) == act) { c.fill(Rect { t: r.b - 2.0 * z, b: r.b + 3.0 * z, ..r.inset2(-2.0 * z, 0.0) }, p.accent); c.stroke_round(r.inset(-1.5 * z), 0.0, p.accent, 1.0, 2.0 * z) } }
-    for (t, r) in &l.panes { draw_pane(a, *t, *r, c, &p, z) }
-    let glyph = |c: &Canvas, x: Icon, r: Rect, col: u32| c.icon(x, r.center(16.0 * z, 16.0 * z), col, 1.3 * z);
+    let pill = |c: &Canvas| if let Some(r) = m.pill {
+        c.round(r, radius, p.wash, 1.0);
+        if !draw::is_dark() { c.stroke_round(r.inset(0.5), radius - 0.5, edge(&p), 0.8, 1.0) }
+    };
+    let glyph = |c: &Canvas, x: Icon, r: Rect, col: u32| c.icon(x, r.center((16.0 * z).round(), (16.0 * z).round()), col, 1.25 * z);
     let draw_tab = |c: &Canvas, t: u32, r: Rect| {
         let tab = &a.tabs[&t];
         let live = match a.cycling(w.id) { Some(x) => x == t, None => act == Some(t) };
         let also = !live && l.panes.len() > 1 && l.panes.iter().any(|(x, _)| *x == t);
-        let over = matches!(w.hover, Some(Hit::Tab(x) | Hit::CloseTab(x) | Hit::Sound(x)) if x == t);
-        if live { c.round(r, radius, p.wash, 1.0) } else if over || also { c.round(r, radius, p.hover, 1.0) } else if tab.pinned { c.round(r, radius, p.wash, 0.45) }
+        let glow = m.glow(Hit::Tab(t));
+        let fade = m.alpha(Hit::Tab(t));
+        if !live {
+            if tab.pinned { c.round(r, radius, p.ink, 0.045) }
+            if also || glow > 0.0 { c.round(r, radius, p.ink, 0.06 * if also { 1.0 } else { glow }) }
+        }
         let asleep = tab.view.is_none() && !tab.url.is_empty() && !tab.making && b(K::DIM);
-        let alpha = if asleep && !live { 0.5 } else { 1.0 };
+        let alpha = if asleep && !live { 0.5 } else { 1.0 } * fade;
         let col = if live { p.ink } else if asleep { draw::mix(p.muted, p.frame, 0.35) } else { p.muted };
+        let col = draw::mix(p.frame, col, fade);
         let small = tab.pinned || l.narrow || r.w() < 60.0 * z;
         let side = 16.0 * z;
         let gr = if small { r.center(side, side) } else { Rect::at(r.l + 9.0 * z, r.t + (r.h() - side) / 2.0, side, side) };
@@ -339,13 +394,13 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
             if tab.private { c.icon(Icon::Private, gr, p.accent, 1.3 * z) }
             else if tab.url.starts_with(web::ORIGIN) { c.icon(own_icon(&tab.url), gr, col, 1.3 * z) }
             else if let Some(i) = icons.get(&t) { c.image(i, gr, alpha) }
-            else if tab.url.is_empty() { c.icon(Icon::Plus, gr, col, 1.3 * z) }
+            else if tab.url.is_empty() { c.icon(Icon::Search, gr, col, 1.3 * z) }
             else { letter(c, &a.label(tab), &tab.url, gr, col, &p, z) }
             x = gr.r + 9.0 * z;
         }
         if !small {
             let end = l.cells.iter().filter_map(|(h, r)| matches!(h, Hit::CloseTab(x) | Hit::Sound(x) if *x == t).then_some(r.l)).fold(r.r - 8.0 * z, f32::min);
-            c.text(&a.label(tab), Rect { l: x, r: end - 2.0 * z, ..r }, &Style { color: col, weight: if live { 500 } else { 400 }, ..ink });
+            c.text(&a.label(tab), Rect { l: x, r: end - 2.0 * z, ..r }, &Style { color: col, ..ink });
         } else if tab.sound || tab.muted { c.icon(if tab.muted { Icon::Muted } else { Icon::Sound }, Rect::at(r.r - 13.0 * z, r.t + 2.0 * z, 11.0 * z, 11.0 * z), p.muted, 1.2 * z) }
         if tab.loading > 0 && b(K::LOADLINE) && (!live || l.bar.is_empty()) { c.round(Rect::at(r.l + 8.0 * z, r.b - 2.5 * z, (r.w() - 16.0 * z) * tab.loading as f32 / 100.0, 2.0 * z), z, p.accent, 1.0) }
     };
@@ -355,10 +410,10 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
         if in_list != scrolled { continue; }
         match *hit {
             Hit::Tab(t) => draw_tab(c, t, *r),
-            Hit::CloseTab(_) => { if hot { c.round(*r, 5.0 * z, p.ink, 0.12) } c.icon(Icon::Close, r.center(12.0 * z, 12.0 * z), if hot { p.ink } else { p.muted }, 1.3 * z) }
+            Hit::CloseTab(_) => { c.round(*r, 5.0 * z, p.ink, 0.10 * m.glow(*hit)); c.icon(Icon::Close, r.center(12.0 * z, 12.0 * z), if hot { p.ink } else { p.muted }, 1.25 * z) }
             Hit::Sound(t) => glyph(c, if a.tabs[&t].muted { Icon::Muted } else { Icon::Sound }, *r, if hot { p.ink } else { p.muted }),
             Hit::NewTab => {
-                if hot { c.round(*r, radius, p.hover, 1.0) }
+                c.round(*r, radius, p.ink, 0.06 * m.glow(*hit));
                 let col = if hot { p.muted } else { draw::mix(p.muted, p.frame, 0.35) };
                 if l.top || l.narrow { glyph(c, Icon::Plus, *r, col) } else {
                     c.icon(Icon::Plus, Rect::at(r.l + 9.0 * z, r.t + (r.h() - 16.0 * z) / 2.0, 16.0 * z, 16.0 * z), col, 1.3 * z);
@@ -376,23 +431,44 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                     Cmd::ShieldSite => (Icon::Shield, b(K::SHIELD) && site.is_some_and(|s| !address::host_in(&s, &settings::l(K::SHIELD_OFF)))),
                     Cmd::Bookmarks => (Icon::Bookmark, true), Cmd::History => (Icon::History, true), Cmd::Downloads => (Icon::Download, true), _ => (Icon::Settings, true),
                 };
-                if hot && on { c.round(r.inset(2.0 * z), radius.min(8.0 * z), p.hover, 1.0) }
+                // The two in the address show themselves when the pointer is there, or when they have something to say.
+                let inner = matches!(cmd, Cmd::Bookmark | Cmd::ShieldSite);
+                let seen = if !inner { 1.0 } else if cmd == Cmd::Bookmark && icon == Icon::BookmarkFilled || cmd == Cmd::ShieldSite && !on && tab.is_some_and(|t| t.url.starts_with("http")) && b(K::SHIELD) { 1.0 }
+                    else { [Hit::Address, Hit::Run(Cmd::Bookmark), Hit::Run(Cmd::ShieldSite)].into_iter().map(|h| m.glow(h)).fold(0.0, f32::max) };
+                if seen <= 0.0 { continue; }
+                if on || inner { c.round(if inner { *r } else { r.inset(z) }, if inner { (radius - 2.0 * z).max(0.0) } else { radius }, p.ink, 0.07 * m.glow(*hit)) }
                 let busy = cmd == Cmd::Downloads && a.downloads.running() > 0;
-                glyph(c, icon, *r, if busy { p.accent } else if on { if hot { p.ink } else { p.muted } } else { draw::mix(p.muted, p.frame, 0.65) });
+                let col = if busy { p.accent } else if on { if hot { p.ink } else { p.muted } } else { draw::mix(p.muted, p.frame, 0.65) };
+                glyph(c, icon, *r, draw::mix(p.frame, col, seen));
             }
             Hit::Address => {
-                c.round(*r, radius, if hot { p.hover } else { draw::mix(p.wash, p.frame, 0.35) }, 1.0);
+                let near = [Hit::Address, Hit::Run(Cmd::Bookmark), Hit::Run(Cmd::ShieldSite)].into_iter().map(|h| m.glow(h)).fold(0.0, f32::max);
+                c.round(*r, radius, p.ink, 0.045 + 0.03 * near);
                 let Some(tab) = act.and_then(|t| a.tabs.get(&t)) else { continue };
                 let (text, icon) = address_text(a, tab);
-                let mut col = p.muted;
-                if tab.url.starts_with("http://") && !address::host(&tab.url).is_some_and(address::is_local) { col = 0xb45309 }
-                c.icon(icon, Rect::at(r.l + 9.0 * z, r.t + (r.h() - 14.0 * z) / 2.0, 14.0 * z, 14.0 * z), col, 1.3 * z);
-                c.text(&text, Rect { l: r.l + 30.0 * z, r: r.r - 10.0 * z, ..*r }, &Style { color: if tab.url.is_empty() { p.muted } else { p.ink }, ..ink });
-                if tab.loading > 0 && b(K::LOADLINE) { c.round(Rect::at(l.bar.l, l.bar.b - 2.0 * z, l.bar.w() * tab.loading as f32 / 100.0, 2.0 * z), 0.0, p.accent, 1.0) }
+                let plain = tab.url.starts_with("http://") && !address::host(&tab.url).is_some_and(address::is_local);
+                // A lock on every page says nothing; only its absence does.
+                let quiet = tab.url.starts_with("https:") && !tab.private || tab.url.starts_with("http:") && !plain && !tab.private;
+                let col = if plain { 0xb45309 } else { p.muted };
+                let style = Style { color: if tab.url.is_empty() { p.muted } else { p.ink }, ..ink };
+                let room = Rect { l: r.l + 60.0 * z, r: r.r - 60.0 * z, ..*r };
+                let side = 14.0 * z;
+                if is(K::ADDRESS_SHOWS, "full") || room.w() < 80.0 * z {
+                    if !quiet { c.icon(icon, Rect::at(r.l + 9.0 * z, r.t + (r.h() - side) / 2.0, side, side), col, 1.2 * z) }
+                    c.text(&text, Rect { l: r.l + if quiet { 11.0 } else { 29.0 } * z, r: r.r - 10.0 * z, ..*r }, &style);
+                } else {
+                    let wide = draw::measure(&text, &style).min(room.w() - if quiet { 0.0 } else { side + 6.0 * z });
+                    let all = wide + if quiet { 0.0 } else { side + 6.0 * z };
+                    let mut x = room.l + ((room.w() - all) / 2.0).round();
+                    if !quiet { c.icon(icon, Rect::at(x, r.t + (r.h() - side) / 2.0, side, side), col, 1.2 * z); x += side + 6.0 * z; }
+                    c.text(&text, Rect { l: x, r: x + wide + 1.0, ..*r }, &style);
+                }
+                if tab.loading > 0 && b(K::LOADLINE) { c.round(Rect::at(r.l + radius, r.b - 2.0 * z, (r.w() - 2.0 * radius) * m.load(), 1.5 * z), 0.75 * z, p.accent, 1.0) }
             }
             Hit::Min | Hit::Max | Hit::Close => {
                 let red = *hit == Hit::Close && hot;
-                if hot { c.fill(*r, if red { 0xc42b1c } else { p.hover }) }
+                let glow = m.glow(*hit);
+                if *hit == Hit::Close { c.fill_a(*r, 0xc42b1c, glow) } else { c.fill_a(*r, p.ink, 0.07 * glow) }
                 let icon = match hit { Hit::Min => Icon::Min, Hit::Close => Icon::Close, _ => if unsafe { IsZoomed(hw(w.id)).as_bool() } { Icon::Restore } else { Icon::Max } };
                 c.icon(icon, r.center(10.0 * z, 10.0 * z), if red { 0xffffff } else { p.ink }, z.max(1.0));
             }
@@ -404,19 +480,21 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
             _ => {}
         }
     };
+    let listed = act.and_then(|t| a.tabs.get(&t)).is_some_and(|t| !t.pinned);
+    if !listed { pill(c) }
     each(c, false);
-    c.clip(l.list, || each(c, true));
+    c.clip(l.list, || { if listed { pill(c) } each(c, true) });
     for (hit, r) in &l.cells {
-        let hot = w.hover == Some(*hit);
         match *hit {
             Hit::Field(_) => {
-                c.round(*r, 12.0 * z, p.ground, 1.0);
-                c.stroke_round(*r, 12.0 * z, if hot { p.muted } else { p.hairline }, 1.0, z);
+                let rad = (radius + 4.0 * z).min(r.h() / 2.0);
+                c.round(*r, rad, p.ground, 1.0);
+                c.stroke_round(r.inset(0.5), rad - 0.5, draw::mix(p.hairline, p.muted, 0.6 * m.glow(*hit)), 1.0, 1.0);
                 c.icon(Icon::Search, Rect::at(r.l + 14.0 * z, r.t + (r.h() - 16.0 * z) / 2.0, 16.0 * z, 16.0 * z), p.muted, 1.4 * z);
                 c.text("Search or type an address", Rect { l: r.l + 40.0 * z, ..*r }, &Style::new(size + z, p.muted));
             }
             Hit::Site(n) => {
-                if hot { c.round(r.inset(3.0 * z), 10.0 * z, p.ink, 0.07) }
+                c.round(r.inset(3.0 * z), radius + 2.0 * z, p.ink, 0.06 * m.glow(*hit));
                 let g = Rect::at(r.l + (r.w() - 28.0 * z) / 2.0, r.t + 12.0 * z, 28.0 * z, 28.0 * z);
                 let (url, title) = &a.top[n];
                 match tops.get(&n) { Some(i) => c.image(i, g.center(24.0 * z, 24.0 * z), 1.0), None => letter(c, "", url, g, p.muted, &p, z) }
@@ -427,11 +505,13 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
         }
     }
 }
+/// The line round a card, on the frame.
+fn edge(p: &Palette) -> u32 { draw::mix(p.frame, p.ink, if draw::is_dark() { 0.10 } else { 0.09 }) }
 fn letter(c: &Canvas, label: &str, url: &str, r: Rect, col: u32, p: &Palette, z: f32) {
     let site = address::site(url).unwrap_or_default();
     let ch = site.chars().chain(label.chars()).find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
     c.round(r, 4.0 * z, p.ink, 0.08);
-    c.text(&ch, r, &Style { size: r.h() * 0.62, color: col, weight: 600, align: Align::Center, ellipsis: false });
+    c.letter(&ch, r, &Style { size: r.h() * 0.62, color: col, weight: 600, align: Align::Center, ellipsis: false });
 }
 fn own_icon(url: &str) -> Icon {
     match url.trim_start_matches(web::ORIGIN).split('#').next().unwrap_or("") { "history" => Icon::History, "bookmarks" => Icon::Bookmark, "downloads" => Icon::Download, "extensions" => Icon::Puzzle, _ => Icon::Settings }
@@ -443,10 +523,10 @@ fn address_text(a: &App, t: &Tab) -> (String, Icon) {
     let text = match &*s(K::ADDRESS_SHOWS) { "full" => t.url.clone(), "title" => a.label(t), _ => address::site(&t.url).unwrap_or_else(|| address::pretty(&t.url)) };
     (text, icon)
 }
-fn draw_pane(a: &App, t: u32, r: Rect, c: &Canvas, p: &Palette, z: f32) {
+fn draw_pane(a: &App, t: u32, r: Rect, c: &Canvas, p: &Palette, z: f32, round: f32) {
     let Some(tab) = a.tabs.get(&t) else { return };
     if tab.view.is_some() { return; }
-    c.fill(r, if tab.private { Palette::private().ground } else { p.ground });
+    c.round(r, round, if tab.private { Palette::private().ground } else { p.ground }, 1.0);
     if let Some(why) = &a.failure {
         let m = Rect::at(r.l + 24.0 * z, r.t + r.h() * 0.35, r.w() - 48.0 * z, 30.0 * z);
         c.text("Chromium didn't start", m, &Style::new(18.0 * z, p.ink).weight(600).align(Align::Center));
@@ -458,11 +538,12 @@ fn draw_pane(a: &App, t: u32, r: Rect, c: &Canvas, p: &Palette, z: f32) {
     if !tab.private {
         let (c1, c2) = (settings::color(K::HOME_C1).unwrap_or(p.ground), settings::color(K::HOME_C2).unwrap_or(p.ground));
         match &*s(K::HOME_BG) {
-            "color" => c.fill(r, c1),
+            "color" => c.round(r, round, c1, 1.0),
             "gradient" => c.gradient(r, c1, c2, i(K::HOME_ANGLE) as f32),
             "image" => if let Some((_, Some(pic))) = &a.wall { c.clip(r, || c.image_cover(pic, r)) },
             _ => {}
         }
+        if round > 0.0 && matches!(&*s(K::HOME_BG), "gradient" | "image") { c.corners(r, round, p.frame) }
     }
     let line = if tab.private { "Private: nothing here is kept once it closes".to_string() } else { s(K::HOME_TEXT).to_string() };
     if !line.is_empty() {
@@ -497,7 +578,7 @@ pub fn create(a: &mut App, at: Option<[i32; 4]>, popup: bool, _fresh: bool) -> i
     let id = hwnd.0 as isize;
     let space = a.wins.iter().max_by_key(|w| w.used).map(|w| w.space).unwrap_or(a.spaces[0].id);
     a.wins.push(Win { id, order: vec![], active: HashMap::new(), splits: vec![], space, used: tick(), popup, folded: false, peek: false, reveal: true, scroll: 0.0, full: false, page_full: None,
-        hover: None, press: None, drag: None, before_full: None, tracking: false });
+        hover: None, press: None, drag: None, before_full: None, tracking: false, motion: Motion::default() });
     dress(id);
     unsafe {
         // Makes Windows ask again for the client area, now that it is ours to answer.
@@ -585,18 +666,38 @@ impl App {
         let Some(w) = self.win(h) else { return };
         let away = unsafe { IsIconic(hw(h)).as_bool() };
         let l = layout(self, w);
-        for t in self.tabs.values_mut().filter(|t| t.win == h) {
+        let previews: Vec<u32> = self.previews.iter().map(|p| p.tab).collect();
+        for t in self.tabs.values_mut().filter(|t| t.win == h && !previews.contains(&t.id)) {
             let at = l.panes.iter().find(|(x, _)| *x == t.id).map(|(_, r)| *r);
             let Some(v) = &mut t.view else { continue };
             match at {
-                Some(r) if !away && !t.url.is_empty() => { v.place(r.to_rect()); v.show(true) }
+                Some(r) if !away && !t.url.is_empty() => { v.place(r.to_rect(), l.round as i32); v.show(true) }
                 _ => if v.shown { v.show(false); t.seen = app::now() },
             }
         }
+        self.place_previews(h);
         if self.panel.as_ref().is_some_and(|p| p.win == h) {
             let mode = self.panel.as_ref().map(|p| p.mode).unwrap_or(Mode::Address);
             crate::panel::place(panel_rect(self, h, mode), dpi(h));
         }
+    }
+
+    /// Where a page goes in its window, if it is in sight.
+    pub fn pane_rect(&self, h: isize, t: u32) -> Option<(Rect, f32)> {
+        let l = layout(self, self.win(h)?);
+        l.panes.iter().find(|(x, _)| *x == t).map(|(_, r)| (*r, l.round))
+    }
+    /// One frame of whatever is moving.
+    fn frame(&mut self, h: isize) {
+        let auto = b(K::AUTOHIDE);
+        let Some(w) = self.win_mut(h) else { return };
+        let to = if (w.folded || w.full || auto) && !w.peek && !w.popup { 0.0 } else { 1.0 };
+        if w.motion.step_side(to) { self.place(h); return self.repaint(h); }
+        let Some(w) = self.win(h) else { return };
+        let l = layout(self, w);
+        let blank = l.panes.iter().any(|(t, _)| self.tabs.get(t).is_some_and(|t| t.view.is_none()));
+        if blank { return self.repaint(h); }
+        for r in [l.column, l.bar] { if !r.is_empty() { unsafe { let _ = InvalidateRect(Some(hw(h)), Some(&r.to_rect()), false); } } }
     }
 
     fn hit(&self, h: isize, x: i32, y: i32) -> Option<Hit> {
@@ -655,6 +756,7 @@ impl App {
         match hit {
             Hit::SideEdge => {
                 let wide = if is(K::TABS_AT, "right") { client(h).r - x as f32 } else { x as f32 };
+                if let Some(w) = self.win_mut(h) { w.motion.snap = true }
                 let _ = settings::set(K::SIDE_W, &serde_json::json!((wide / z).round() as i64));
                 self.place(h);
                 self.repaint(h);
@@ -898,10 +1000,11 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             if let Ok(c) = LoadCursorW(None, c) { SetCursor(Some(c)); }
             LRESULT(1)
         }
+        WM_TIMER if wp.0 == FRAME => { let _ = KillTimer(Some(hwnd), FRAME); post(move |a| a.frame(h)); zero }
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => { paint(h); zero }
-        WM_SIZE => { post(move |a| { a.place(h); a.panel_follow(h); a.sweeping(); a.repaint(h) }); zero }
-        WM_MOVE => { post(move |a| { a.panel_follow(h); for t in a.tabs.values().filter(|t| t.win == h) { if let Some(v) = &t.view { if v.shown { let _ = v.ctl.NotifyParentWindowPositionChanged(); } } } }); zero }
+        WM_SIZE => { post(move |a| { if let Some(w) = a.win_mut(h) { w.motion.snap = true } a.place(h); a.panel_follow(h); a.sweeping(); a.repaint(h) }); zero }
+        WM_MOVE => { post(move |a| { a.panel_follow(h); a.place_previews(h); for t in a.tabs.values().filter(|t| t.win == h) { if let Some(v) = &t.view { if v.shown { let _ = v.ctl.NotifyParentWindowPositionChanged(); } } } }); zero }
         WM_EXITSIZEMOVE => { post(|a| a.dirty()); zero }
         WM_GETMINMAXINFO => { let p = &mut *(lp.0 as *mut MINMAXINFO); let d = GetDpiForWindow(hwnd).max(96) as i32; p.ptMinTrackSize = POINT { x: 380 * d / 96, y: 260 * d / 96 }; zero }
         WM_DPICHANGED => {
@@ -914,8 +1017,8 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             if wp.0 & 0xffff != 0 { let n = tick(); post(move |a| if let Some(w) = a.win_mut(h) { w.used = n }) }
             DefWindowProcW(hwnd, m, wp, lp)
         }
-        WM_SETFOCUS => { post(move |a| if a.panel.is_none() { if let Some(v) = a.active(h).and_then(|t| a.view(t)) { v.focus() } }); zero }
-        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => { post(move |a| if draw::refresh_theme() { for w in &a.wins { dress(w.id); invalidate(w.id) } for t in a.tabs.values() { if let Some(v) = &t.view { v.apply() } } }); DefWindowProcW(hwnd, m, wp, lp) }
+        WM_SETFOCUS => { post(move |a| if a.panel.is_none() { if let Some(v) = a.active(h).map(|t| a.over(t)).and_then(|t| a.view(t)) { v.focus() } }); zero }
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => { motion::forget(); post(move |a| if draw::refresh_theme() { for w in &a.wins { dress(w.id); invalidate(w.id) } for t in a.tabs.values() { if let Some(v) = &t.view { v.apply() } } }); DefWindowProcW(hwnd, m, wp, lp) }
         WM_CLOSE => { close(h); zero }
         WM_ENDSESSION => { if wp.0 != 0 { with(|a| { a.save_session(); a.downloads.save() }); store::flush(); } zero }
         _ => DefWindowProcW(hwnd, m, wp, lp),

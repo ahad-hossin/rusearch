@@ -11,10 +11,12 @@ mod downloads;
 mod draw;
 mod history;
 mod keys;
+mod motion;
 mod net;
 mod omnibox;
 mod pages;
 mod panel;
+mod preview;
 mod settings;
 mod shield;
 mod sites;
@@ -81,7 +83,10 @@ unsafe extern "system" fn hub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             let c = &*(lp.0 as *const COPYDATASTRUCT);
             if c.dwData != 0x5255 || c.lpData.is_null() || c.cbData > 1 << 20 { return LRESULT(0); }
             let text = String::from_utf8_lossy(std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize)).into_owned();
-            post(move |a| {
+            // First, or it would take the keyboard from a field one of these opens; the turns
+            // in between are for raising, and for what being raised sets off.
+            post(|a| if let Some(w) = a.front() { win::raise(w) });
+            app::later(move || post(move |_| app::later(move || post(move |a| {
                 let mut some = false;
                 for line in text.lines() {
                     some = true;
@@ -89,8 +94,7 @@ unsafe extern "system" fn hub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
                     else if let Some(u) = line.strip_prefix("open ") { a.open_in_front(u); }
                 }
                 if !some { if let Some(w) = a.front() { a.new_tab(w, false) } }
-                if let Some(w) = a.front() { win::raise(w) }
-            });
+            }))));
             return LRESULT(1);
         }
         _ => return DefWindowProcW(h, m, wp, lp),

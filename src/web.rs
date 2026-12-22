@@ -11,8 +11,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CoreWebView2EnvironmentOptions, *};
-use windows::core::{Interface, Result, BOOL, HSTRING, PWSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::core::{w, Interface, Result, BOOL, HSTRING, PWSTR};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, CreateSolidBrush, DeleteObject, FillRect, SetWindowRgn, HDC};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -22,6 +25,8 @@ pub const ORIGIN: &str = "https://search.invalid/";
 pub struct View {
     pub ctl: ICoreWebView2Controller,
     pub web: ICoreWebView2,
+    host: HWND,
+    at: Cell<(RECT, i32)>,
     pub shown: bool,
     pub frozen: bool,
     /// Blocks through our own process: private tabs, or extensions switched off.
@@ -66,11 +71,16 @@ pub fn version() -> String {
 pub fn arguments() -> String {
     let mut args: Vec<String> = vec!["--no-first-run".into()];
     let mut on: Vec<String> = l(K::FEATURES_ON).to_vec();
+    let mut js: Vec<String> = vec![];
     let mut off: Vec<String> = l(K::FEATURES_OFF).to_vec();
     if b(K::NO_SPARE) { off.push("SpareRendererForSitePerProcess".into()); }
+    if b(K::NO_PRERENDER) { off.push("Prerender2".into()); }
+    if b(K::LITE) { args.push("--enable-low-end-device-mode".into()); js.push("--gc-memory-reducer-start-delay-ms=1000".into()); }
     if b(K::PER_SITE) { args.push("--process-per-site".into()); }
     if i(K::RENDERERS) > 0 { args.push(format!("--renderer-process-limit={}", i(K::RENDERERS))); }
-    if i(K::JS_HEAP) > 0 { args.push(format!("--js-flags=--max-old-space-size={}", i(K::JS_HEAP).max(128))); }
+    // Lean mode on its own would stop a page at about 260 MB of JavaScript, and heavy ones die there.
+    if b(K::LITE) && i(K::JS_HEAP) == 0 { js.push("--max-old-space-size=4096".into()); }
+    if i(K::JS_HEAP) > 0 { js.push(format!("--max-old-space-size={}", i(K::JS_HEAP).max(128))); }
     if i(K::DISK_CACHE) > 0 { args.push(format!("--disk-cache-size={}", i(K::DISK_CACHE) * 1024 * 1024)); }
     if is(K::AUTOPLAY, "gesture") { args.push("--autoplay-policy=user-gesture-required".into()); }
     if !b(K::SMOOTH) { args.push("--disable-smooth-scrolling".into()); }
@@ -81,10 +91,12 @@ pub fn arguments() -> String {
         // Chromium keeps only the last of these, so ours and yours are joined.
         if let Some(f) = a.strip_prefix("--enable-features=") { on.extend(f.split(',').map(str::to_string)) }
         else if let Some(f) = a.strip_prefix("--disable-features=") { off.extend(f.split(',').map(str::to_string)) }
+        else if let Some(f) = a.strip_prefix("--js-flags=") { js.push(f.trim_matches('"').to_string()) }
         else { args.push(a.clone()) }
     }
     if !on.is_empty() { args.push(format!("--enable-features={}", on.join(","))); }
     if !off.is_empty() { args.push(format!("--disable-features={}", off.join(","))); }
+    if !js.is_empty() { args.push(format!("--js-flags=\"{}\"", js.join(" "))); }
     args.join(" ")
 }
 
@@ -133,13 +145,42 @@ pub fn start(data: &std::path::Path) {
 pub fn drop_env() { ENV.set(None); }
 
 /// Asks for a page. `App::attach` gets it when it is ready.
-pub fn create(tab: u32, hwnd: HWND, profile: &str, private: bool) {
+/// The window each page lives in: ours, so that it can have round corners and be moved without the page noticing.
+fn host(parent: HWND) -> HWND {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if m == WM_ERASEBKGND {
+            // The colour of a blank page, not a flash of white.
+            let mut r = RECT::default();
+            let _ = GetClientRect(h, &mut r);
+            let c = crate::draw::Palette::now().ground;
+            let brush = CreateSolidBrush(COLORREF((c & 0xff) << 16 | c & 0xff00 | c >> 16));
+            FillRect(HDC(wp.0 as *mut _), &r, brush);
+            let _ = DeleteObject(brush.into());
+            return LRESULT(1);
+        }
+        DefWindowProcW(h, m, wp, lp)
+    }
+    unsafe {
+        let inst: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
+        ONCE.call_once(|| { RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst, lpszClassName: w!("RusearchPage"), ..Default::default() }); });
+        CreateWindowExW(WINDOW_EX_STYLE(0), w!("RusearchPage"), w!(""), WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 0, 0, Some(parent), None, Some(inst), None).unwrap_or_default()
+    }
+}
+/// Cuts a window's corners. Windows keeps the region.
+pub fn round(h: HWND, w: i32, hh: i32, radius: i32) {
+    unsafe { let _ = SetWindowRgn(h, if radius > 0 { Some(CreateRoundRectRgn(0, 0, w + 1, hh + 1, radius * 2, radius * 2)) } else { None }, true); }
+}
+
+pub fn create(tab: u32, parent: HWND, profile: &str, private: bool) {
     let Some(env) = env() else { return };
+    let hwnd = host(parent);
+    let at = hwnd.0 as isize;
     let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, ctl| {
         let failed = r.err().map(|e| e.to_string());
         post(move |a| match ctl {
-            Some(ctl) => a.attach(tab, ctl),
-            None => a.view_failed(tab, failed.unwrap_or_default()),
+            Some(ctl) => a.attach(tab, ctl, HWND(at as *mut _)),
+            None => { drop_host(at); a.view_failed(tab, failed.unwrap_or_default()) }
         });
         Ok(())
     }));
@@ -155,8 +196,10 @@ pub fn create(tab: u32, hwnd: HWND, profile: &str, private: bool) {
             Err(_) => env.CreateCoreWebView2Controller(hwnd, &done),
         }
     };
-    if let Err(e) = r { post(move |a| a.view_failed(tab, e.to_string())); }
+    if let Err(e) = r { drop_host(at); post(move |a| a.view_failed(tab, e.to_string())); }
 }
+
+fn drop_host(h: isize) { app::later(move || unsafe { let _ = DestroyWindow(HWND(h as *mut _)); }) }
 
 fn mods() -> (bool, bool, bool) {
     unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0, GetKeyState(VK_MENU.0 as i32) < 0) }
@@ -173,9 +216,9 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 }
 
 impl View {
-    pub fn new(tab: u32, ctl: ICoreWebView2Controller, private: bool) -> Result<View> {
+    pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, shown: true, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], filtered: false };
+        let mut v = View { ctl, web, host, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -485,12 +528,21 @@ impl View {
         for id in self.scripts.drain(..) { unsafe { let _ = self.web.RemoveScriptToExecuteOnDocumentCreated(&h(&id)); } }
     }
 
-    pub fn place(&self, r: RECT) {
+    pub fn place(&self, r: RECT, radius: i32) {
+        let (was, had) = self.at.replace((r, radius));
+        if (was, had) == (r, radius) { return; }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let same = (was.right - was.left, was.bottom - was.top) == (w, h);
         unsafe {
-            let mut now = RECT::default();
-            if self.ctl.Bounds(&mut now).is_ok() && now == r { return; }
-            let _ = self.ctl.SetBounds(r);
+            let _ = SetWindowPos(self.host, None, r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE | if same { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOCOPYBITS });
+            if !same || had != radius { round(self.host, w, h, radius) }
+            if same { let _ = self.ctl.NotifyParentWindowPositionChanged(); } else { let _ = self.ctl.SetBounds(RECT { left: 0, top: 0, right: w, bottom: h }); }
         }
+    }
+    /// To another window, page and all.
+    pub fn move_to(&self, parent: HWND) {
+        unsafe { let _ = SetParent(self.host, Some(parent)); let _ = self.ctl.NotifyParentWindowPositionChanged(); }
+        self.at.set((RECT::default(), -1));
     }
     pub fn show(&mut self, on: bool) {
         if self.shown == on { return; }
@@ -501,6 +553,7 @@ impl View {
                 self.frozen = false;
             }
             let _ = self.ctl.SetIsVisible(on);
+            let _ = ShowWindow(self.host, if on { SW_SHOWNA } else { SW_HIDE });
             if b(K::LOW_MEM) || on {
                 if let Ok(w) = self.web.cast::<ICoreWebView2_19>() {
                     let _ = w.SetMemoryUsageTargetLevel(if on { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW });
@@ -519,7 +572,7 @@ impl View {
         if let Ok(w) = self.web.cast::<ICoreWebView2_8>() { unsafe { let _ = w.SetIsMuted(on); } }
     }
     pub fn focus(&self) { unsafe { let _ = self.ctl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); } }
-    pub fn close(self) { unsafe { let _ = self.ctl.Close(); } }
+    pub fn close(self) { unsafe { let _ = self.ctl.Close(); } drop_host(self.host.0 as isize) }
 }
 
 pub fn read_all(st: &IStream, most: usize) -> Vec<u8> {
@@ -557,6 +610,10 @@ fn menu(tab: u32, a: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<()> 
         if flag(|p| t.HasLinkUri(p)) {
             let url = text(|p| t.LinkUri(p));
             let (u1, u2, u3, u4) = (url.clone(), url.clone(), url.clone(), url);
+            let mut at = POINT::default();
+            a.Location(&mut at)?;
+            let u0 = u1.clone();
+            add("Preview link", Box::new(move |a| a.preview(tab, &u0, at.x as f32, at.y as f32)))?;
             add("Open link in new tab", Box::new(move |a| { a.open_from(tab, &u1, false); }))?;
             add("Open link beside this page", Box::new(move |a| a.split_with(tab, &u2)))?;
             add("Open link in private tab", Box::new(move |a| a.open_private(&u3)))?;

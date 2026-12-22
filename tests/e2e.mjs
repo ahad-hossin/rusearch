@@ -1,6 +1,6 @@
 // Drives the real program: node tests/e2e.mjs path\to\rusearch.exe [settings.json to start from]
 // Needs Node 22 or later. Uses a data folder and a web server of its own.
-import { spawn } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -105,6 +105,30 @@ await tell(W + 'three');
 r = await wait(async () => { const x = await js('/three', '[plain, ad].join()'); return typeof x === 'string' && !x.includes('waiting') && x; });
 ok('an ad script is blocked, an ordinary one is not', r === 'loaded,blocked' && !adServed, [r, adServed]);
 if (engine >= 119) ok('Global Privacy Control is sent', gpc === '1', gpc);
+
+// Previews. The program only opens one while someone is at the keyboard, so a harmless key is pressed first.
+const press = () => execSync(wrap ? 'xdotool key shift' : `powershell -NoProfile -Command "(New-Object -ComObject WScript.Shell).SendKeys('{F15}')"`);
+async function altClick(p, selector) {
+  const { x, y } = JSON.parse(await js(p, `(r => JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(document.querySelector('${selector}').getBoundingClientRect())`));
+  const w = new WebSocket((await page(p)).webSocketDebuggerUrl);
+  await new Promise(r => { w.onopen = r; });
+  press();
+  for (const type of ['mousePressed', 'mouseReleased']) w.send(JSON.stringify({ id: 1, method: 'Input.dispatchMouseEvent', params: { type, x, y, button: 'left', clickCount: 1, modifiers: 1 } }));
+  await sleep(300); w.close();
+}
+await tell(W + 'under'); await page('/under'); await sleep(1500);
+await js('/under', "document.querySelector('a').href = '/peek'");
+await altClick('/under', 'a');
+ok('a preview opens over the page', await page('/peek') && await wait(async () => await seen('/peek') === 'visible') && await seen('/under') === 'visible');
+const [inner, outer] = [await js('/peek', 'innerWidth'), await js('/under', 'innerWidth')];
+ok('smaller than the page', inner < outer, [inner, outer]);
+await sleep(700);
+ok('and is not a tab yet', !tabs().includes(W + 'peek'), tabs());
+await run('preview.close');
+ok('it closes', await wait(async () => !(await pages()).some(t => t.url.includes('/peek'))));
+await altClick('/under', 'a'); await page('/peek'); await sleep(600);
+await run('preview.open');
+ok('it can be kept as a tab, at full size', await wait(async () => tabs().includes(W + 'peek') && await js('/peek', 'innerWidth') === outer), [tabs(), await js('/peek', 'innerWidth'), outer]);
 
 await tell(W + 'four'); await page('/four');
 await run('file.closeTab');

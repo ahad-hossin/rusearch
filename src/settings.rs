@@ -92,38 +92,43 @@ settings! {
     TOOLBAR "look.toolbar" "Toolbar above the page", "Back, forward, reload and the address, with the tabs down a side", Bool(true);
     AUTOHIDE "look.autohide" "Hide the column until the pointer reaches the edge", "The page takes the whole window", Bool(false);
     COMPACT "look.icons" "Icons only", "The column narrows to one icon per tab", Bool(false);
-    CARD "look.card" "The page as a card", "A little room around the page", Bool(false);
-    CARD_GAP "look.cardGap" "Room around the card", "", Int(8, 0, 32, 1, "px");
+    CARD "look.card" "The page as a card", "Rounded, with a little room around it", Bool(true);
+    CARD_GAP "look.cardGap" "Room around the card", "", Int(6, 0, 32, 1, "px");
+    CARD_R "look.cardRadius" "Corners of the card", "", Int(9, 0, 28, 1, "px");
     ADDRESS_SHOWS "look.address" "The address shows", "In the toolbar, at rest", Choice("site", &[("site", "The site only"), ("full", "The whole address"), ("title", "The page's title")]);
     GLYPH "look.glyph" "Tabs show", "The site's icon, a letter, or neither", Choice("icon", &[("icon", "The site's icon"), ("letter", "A letter"), ("none", "Only the title")]);
     CLOSE_BTN "look.close" "Close button on tabs", "", Choice("hover", &[("hover", "Under the pointer"), ("always", "Always"), ("never", "Never")]);
     DIM "look.dim" "Dim sleeping tabs", "A resting tab fades until you go to it", Bool(true);
     LOADLINE "look.loading" "Loading line", "A thin line along the page's top while it loads", Bool(true);
-    FOOT "look.foot" "Buttons under the column", "Bookmarks, history, downloads and settings", Bool(true);
+    FOOT "look.foot" "Buttons beside the tabs", "Settings and downloads", Bool(true);
     NEWTAB_BTN "look.newTabButton" "New tab row", "Under the last tab", Bool(true);
 }
+"Appearance" / "Movement" {
+    MOTION "look.motion" "Animations", "Tabs glide, the highlight slides, previews grow out of their link", Choice("system", &[("system", "Same as Windows"), ("on", "On"), ("off", "Off")]);
+    MOTION_SPEED "look.speed" "Speed", "Higher is quicker", Int(100, 25, 400, 25, "%");
+}
 "Appearance" / "Sizes" {
-    SIDE_W "size.column" "Column width", "Or drag its edge", Int(232, 140, 520, 4, "px");
-    ROW_H "size.row" "Tab height", "", Int(32, 22, 60, 1, "px");
-    BAR_H "size.toolbar" "Toolbar height", "", Int(40, 32, 64, 1, "px");
-    TOPTAB_W "size.topTab" "Widest tab across the top", "", Int(220, 80, 400, 4, "px");
-    PIN_H "size.pin" "Pinned square size", "", Int(40, 26, 80, 1, "px");
-    RADIUS "size.radius" "Corner roundness", "Tabs, pins and fields", Int(8, 0, 24, 1, "px");
+    SIDE_W "size.column" "Column width", "Or drag its edge", Int(208, 140, 520, 4, "px");
+    ROW_H "size.row" "Tab height", "", Int(29, 22, 60, 1, "px");
+    BAR_H "size.toolbar" "Toolbar height", "", Int(36, 32, 64, 1, "px");
+    TOPTAB_W "size.topTab" "Widest tab across the top", "", Int(190, 80, 400, 4, "px");
+    PIN_H "size.pin" "Pinned square size", "", Int(34, 26, 80, 1, "px");
+    RADIUS "size.radius" "Corner roundness", "Tabs, pins and fields", Int(7, 0, 24, 1, "px");
     FONT "size.font" "Font", "Any font installed on this PC", Text("Segoe UI Variable Text", "Segoe UI");
     FONT_SZ "size.text" "Text size", "In tabs and panels", Int(13, 9, 24, 1, "px");
     CORNERS "window.corners" "Window corners", "Windows 11", Choice("round", &[("round", "Round"), ("small", "Slightly round"), ("square", "Square")]);
 }
 "Appearance" / "Colours" {
-    C_FRAME_L "color.frame.light" "Frame, light", "Behind the tabs", Color("#f4f4f4");
+    C_FRAME_L "color.frame.light" "Frame, light", "Behind the tabs", Color("#f0f0f1");
     C_GROUND_L "color.ground.light" "Blank page, light", "", Color("#ffffff");
     C_INK_L "color.ink.light" "Text, light", "", Color("#171717");
-    C_MUTED_L "color.muted.light" "Quiet text, light", "", Color("#737373");
-    C_WASH_L "color.wash.light" "Selected tab, light", "", Color("#e4e4e4");
-    C_FRAME_D "color.frame.dark" "Frame, dark", "", Color("#131313");
-    C_GROUND_D "color.ground.dark" "Blank page, dark", "", Color("#1c1c1c");
+    C_MUTED_L "color.muted.light" "Quiet text, light", "", Color("#707075");
+    C_WASH_L "color.wash.light" "Selected tab, light", "", Color("#ffffff");
+    C_FRAME_D "color.frame.dark" "Frame, dark", "", Color("#161617");
+    C_GROUND_D "color.ground.dark" "Blank page, dark", "", Color("#1e1e20");
     C_INK_D "color.ink.dark" "Text, dark", "", Color("#ededed");
-    C_MUTED_D "color.muted.dark" "Quiet text, dark", "", Color("#949494");
-    C_WASH_D "color.wash.dark" "Selected tab, dark", "", Color("#2d2d2d");
+    C_MUTED_D "color.muted.dark" "Quiet text, dark", "", Color("#98989d");
+    C_WASH_D "color.wash.dark" "Selected tab, dark", "", Color("#2c2c2f");
     C_ACCENT "color.accent" "Accent", "The loading line, focus and private tabs", Color("#2f6fed");
 }
 "New tab" / "Background" {
@@ -147,6 +152,13 @@ settings! {
     POPUPS_BLOCK "tabs.blockPopups" "Block pop-ups", "Windows a page opens without a click", Bool(true);
     POPUPS_SMALL "tabs.smallPopups" "Open sized pop-ups in small windows", "Off, they become tabs", Bool(true);
 }
+"Tabs" / "Previews" {
+    PREVIEW "preview.click" "Preview a link with", "The page opens over the one you're on, to look at, keep or put away", Choice("alt", &[("alt", "Alt and a click"), ("shift", "Shift and a click"), ("site", "A plain click, for links to other sites"), ("all", "A plain click, for every link"), ("off", "The right-click menu only")]);
+    PREVIEW_PINS "preview.pins" "From pinned tabs, a plain click", "Links to other sites open as a preview, so a pinned tab stays where it is", Bool(true);
+    PREVIEW_W "preview.width" "Preview width", "Of the page behind it", Int(82, 40, 100, 1, "%");
+    PREVIEW_H "preview.height" "Preview height", "", Int(94, 40, 100, 1, "%");
+    PREVIEW_DIM "preview.dim" "Darken the page behind", "", Int(32, 0, 90, 2, "%");
+}
 "Tabs" / "Closing and switching" {
     CLOSE_TO "tabs.closeTo" "Closing a tab goes to", "", Choice("previous", &[("previous", "The one you were on before"), ("next", "The one beside it")]);
     LAST_CLOSE "tabs.last" "Closing the last tab", "", Choice("blank", &[("blank", "Leaves a new tab"), ("window", "Closes the window")]);
@@ -160,8 +172,8 @@ settings! {
 "Memory" / "Tabs you aren't using" {
     SLEEP "memory.sleep" "Sleep tabs you aren't using", "A resting tab gives its memory back and returns where you left it", Bool(true);
     FREEZE_MIN "memory.freeze" "Pause a hidden tab after", "Its page stops running but stays loaded. 0 for never", Int(1, 0, 240, 1, "min");
-    SLEEP_MIN "memory.unload" "Unload a hidden tab after", "Its page is let go entirely. 0 for never", Int(15, 0, 1440, 5, "min");
-    MAX_LIVE "memory.live" "Pages kept loaded at once", "Past this the oldest hidden ones sleep at once. 0 for no limit", Int(8, 0, 100, 1, "");
+    SLEEP_MIN "memory.unload" "Unload a hidden tab after", "Its page is let go entirely. 0 for never", Int(5, 0, 1440, 5, "min");
+    MAX_LIVE "memory.live" "Pages kept loaded at once", "Past this the oldest hidden ones sleep at once. 0 for no limit", Int(4, 0, 100, 1, "");
     SLEEP_PINS "memory.pins" "Sleep pinned tabs too", "", Bool(true);
     SLEEP_FORMS "memory.forms" "Keep tabs with something typed", "A page holding unsent text is never unloaded on its own", Bool(true);
     AWAKE "memory.awake" "Sites that never sleep", "One a line", List(&[], "music.youtube.com");
@@ -170,7 +182,9 @@ settings! {
     LOW_MEM "memory.trim" "Trim hidden tabs at once", "Chromium drops caches of pages you can't see", Bool(true);
     PER_SITE "memory.perSite" "One process per site", "Tabs of the same site share memory", Bool(true);
     NO_SPARE "memory.noSpare" "No spare process", "Chromium keeps an empty page process ready; this gives it back", Bool(true);
-    RENDERERS "memory.renderers" "Most page processes", "0 lets Chromium choose. Fewer use less memory, and share more", Int(0, 0, 64, 1, "");
+    NO_PRERENDER "memory.noPrerender" "Don't load pages ahead", "Sites may ask for the next page to be built out of sight before you choose it; this refuses", Bool(true);
+    LITE "memory.lite" "Lean mode", "Chromium's settings for small machines: smaller caches, and memory handed back sooner. The biggest saving here; the heaviest web apps run a little slower", Bool(true);
+    RENDERERS "memory.renderers" "Most page processes", "0 lets Chromium choose. Different sites are still kept apart", Int(2, 0, 64, 1, "");
     JS_HEAP "memory.heap" "Largest JavaScript heap per process", "0 lets Chromium choose. Heavy web apps may need 1024 or more", Int(0, 0, 8192, 128, "MB");
     DISK_CACHE "memory.diskCache" "Largest disk cache", "0 lets Chromium choose", Int(0, 0, 10240, 64, "MB");
 }
@@ -224,7 +238,7 @@ settings! {
     SHIELD_OFF "shield.paused" "Sites left alone", "Nothing is blocked on these, one a line", List(&[], "example.com");
 }
 "Privacy" / "Secure DNS" {
-    #[restart] DNS "dns.with" "Look up sites with", "Encrypted, and refusing ads, trackers, malware and phishing before a connection is made. The service chosen sees which sites you look up", Choice("adguard", &[("adguard", "AdGuard DNS: ads, trackers and threats"), ("nextdns", "NextDNS: your own configuration"), ("quad9", "Quad9: threats only"), ("cloudflare", "Cloudflare: threats only"), ("mullvad", "Mullvad: ads, trackers and threats"), ("custom", "Another address"), ("system", "Windows' own, unprotected")]);
+    #[restart] DNS "dns.with" "Look up sites with", "Encrypted, and refusing ads, trackers, malware and phishing before a connection is made. The service chosen sees which sites you look up. With Quad9 and Mullvad there is no falling back, so hotel sign-in pages may not open", Choice("adguard", &[("adguard", "AdGuard DNS: ads, trackers and threats"), ("nextdns", "NextDNS: your own configuration"), ("quad9", "Quad9: threats only"), ("cloudflare", "Cloudflare: threats only"), ("mullvad", "Mullvad: ads, trackers and threats"), ("custom", "Another address"), ("system", "Windows' own, unprotected")]);
     #[restart] DNS_NEXT "dns.nextdns" "NextDNS configuration ID", "Six characters, from my.nextdns.io. Your blocklists, threat protection and logs there apply here", Text("", "abc123");
     #[restart] DNS_URL "dns.custom" "Another address", "A DNS-over-HTTPS address", Text("", "https://dns.example.com/dns-query");
     #[restart] DNS_STRICT "dns.strict" "Never fall back to Windows' DNS", "Safer, but hotel and office sign-in pages may not open", Bool(false);
