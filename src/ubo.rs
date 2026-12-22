@@ -52,6 +52,9 @@ pub fn refused(dest_root: &Path, engine_major: u32) -> io::Result<()> {
 /// The folder to hand to AddBrowserExtension, unpacked on first use and after an
 /// update. None when nothing suits the engine or the zip isn't shipped. Call off the UI thread.
 pub fn install(dest_root: &Path, engine_major: u32) -> io::Result<Option<PathBuf>> {
+    // One at a time: two profiles, or a setting turned off and on, may ask together, and would unpack over each other.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(c) = bundled(dest_root, engine_major) else { return Ok(None) };
     let exe = std::env::current_exe()?;
     unpack(c, &exe.with_file_name("extensions").join(c.file), dest_root)

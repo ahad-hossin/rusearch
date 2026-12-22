@@ -170,6 +170,8 @@ pub struct App {
     pub from_page: bool,
     /// Profiles looked at for uBlock Origin since the program began.
     pub ublock_seen: HashSet<String>,
+    /// Profiles where adding it failed once.
+    pub ublock_failed: HashSet<String>,
     shield_ready: bool,
     /// Pages opened before the blocker was written.
     early: Vec<u32>,
@@ -190,7 +192,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, previews: vec![], memory: Default::default(), from_page: false, ublock_seen: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, previews: vec![], memory: Default::default(), from_page: false, ublock_seen: HashSet::new(), ublock_failed: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -1340,7 +1342,7 @@ impl App {
         if key.starts_with("shield.") {
             self.renew_shield();
             self.renew_scripts();
-            if k == K::SHIELD || k == K::BLOCKER { self.ublock_everywhere() }
+            if k == K::SHIELD || k == K::BLOCKER || k == K::EXTENSIONS { self.ublock_everywhere() }
         }
         if k == K::GPC || k == K::CLICK_IDS { self.renew_shield(); self.renew_scripts() }
         if k == K::FONT || k == K::FONT_SZ { draw::font_changed() }

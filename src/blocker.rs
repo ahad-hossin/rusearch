@@ -76,7 +76,8 @@ impl App {
         let (root, major) = (self.ublock_root(), major());
         std::thread::spawn(move || {
             let dir = ubo::install(&root, major).ok().flatten();
-            post_remote(move |a| if let Some(d) = dir { a.ublock_load(t, profile, w, d) });
+            // Without it the next page asks again.
+            post_remote(move |a| match dir { Some(d) => a.ublock_load(t, profile, w, d), None => { a.ublock_seen.remove(&profile); } });
         });
     }
     fn ublock_load(&mut self, t: u32, profile: String, w: &'static ubo::Choice, dir: PathBuf) {
@@ -94,12 +95,24 @@ impl App {
     fn ublock_added(&mut self, t: u32, profile: String, w: &'static ubo::Choice, got: Option<(String, bool, ICoreWebView2BrowserExtension)>) {
         match got {
             Some((id, true, _)) => {
+                self.ublock_failed.remove(&profile);
                 self.state.ublock.insert(profile, Added { id, name: w.name.into(), version: w.version.into(), off: false });
                 self.save_state();
                 self.renew_shield();
             }
             got => {
                 if let Some((_, _, e)) = got { unsafe { let _ = e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(())))); } }
+                // Asked for twice, and the other one went in.
+                if self.state.ublock.get(&profile).is_some_and(|a| a.name == w.name) { return; }
+                // Once may be bad timing, such as another copy going in or out. Only twice is a no.
+                if self.ublock_failed.insert(profile.clone()) {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        post_remote(move |a| a.ublock_add(t, profile));
+                    });
+                    return;
+                }
+                self.ublock_failed.remove(&profile);
                 if w.name == ubo::ORIGINAL.name && ubo::refused(&self.ublock_root(), major()).is_ok() && self.ublock_want().is_some_and(|n| n.name != w.name) { self.ublock_add(t, profile) }
             }
         }
