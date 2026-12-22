@@ -329,18 +329,28 @@ impl App {
         if let Some(js) = crate::preview::script(tab.pinned) { v.at_start(t, &js) }
         if b(K::LITE) { v.at_start(t, crate::preview::MEMORY) }
         if tab.muted { v.mute(true) }
-        let soft = v.soft;
         tab.view = Some(v);
         let win = tab.win;
+        self.begin(t);
+        self.place(win);
+        if self.current().map(|c| self.over(c)) == Some(t) && self.panel.is_none() { if let Some(v) = self.view(t) { v.focus() } }
+        self.sweeping();
+        self.repaint(win);
+    }
+    pub fn script_in(&mut self, t: u32) {
+        if let Some(v) = self.view(t) { v.coming.set(v.coming.get().saturating_sub(1)) }
+        self.begin(t);
+    }
+    /// The first page, once everything that belongs in it is in place.
+    fn begin(&mut self, t: u32) {
+        let Some(v) = self.view_mut(t).filter(|v| !v.begun && v.coming.get() == 0) else { return };
+        v.begun = true;
+        let soft = v.soft;
         if let Some((a, d)) = self.tabs.get_mut(&t).and_then(|t| t.newwin.take()) {
             if let Some(v) = self.view(t) {
                 unsafe { let _ = a.SetNewWindow(&v.web); let _ = a.SetHandled(true); let _ = d.Complete(); }
             }
         } else if soft { self.load(t) } else { self.guard(t) }
-        self.place(win);
-        if self.current().map(|c| self.over(c)) == Some(t) && self.panel.is_none() { if let Some(v) = self.view(t) { v.focus() } }
-        self.sweeping();
-        self.repaint(win);
     }
     fn load(&mut self, t: u32) {
         let Some(tab) = self.tabs.get(&t) else { return };
@@ -556,7 +566,8 @@ impl App {
         if was != url { tab.scroll = None; }
         tab.loading = 10;
         let h = tab.win;
-        match &tab.view { Some(v) => { if !v.go(&url) { tab.loading = 0; } } None => self.ensure(t) }
+        // One that hasn't begun goes here by itself when it does.
+        match &tab.view { Some(v) if !v.begun && tab.newwin.is_none() => {} Some(v) => { if !v.go(&url) { tab.loading = 0; } } None => self.ensure(t) }
         self.place(h);
         if self.current() == Some(t) { if let Some(v) = self.view(t) { v.focus() } }
         self.repaint(h);

@@ -37,6 +37,9 @@ pub struct View {
     pub scripts: Vec<String>,
     /// Counts the times they were cleared: one still on its way in then is out of date.
     round: u32,
+    /// Scripts Chromium hasn't confirmed yet. A page started before that may come without them.
+    pub coming: Cell<u32>,
+    pub begun: bool,
 }
 
 pub type NewWindow = (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral);
@@ -221,7 +224,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, filtered: false };
+        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -524,9 +527,10 @@ impl View {
         let round = self.round;
         let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
             post(move |a| if let Some(v) = a.view_mut(tab) { if v.round == round { v.scripts.push(id) } else { v.drop_script(&id) } });
+            post(move |a| a.script_in(tab));
             Ok(())
         }));
-        unsafe { let _ = self.web.AddScriptToExecuteOnDocumentCreated(&h(js), &done); }
+        if unsafe { self.web.AddScriptToExecuteOnDocumentCreated(&h(js), &done) }.is_ok() { self.coming.set(self.coming.get() + 1) }
     }
     pub fn clear_scripts(&mut self) {
         self.round += 1;
