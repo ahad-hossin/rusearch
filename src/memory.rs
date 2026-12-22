@@ -96,9 +96,11 @@ fn read(all: ICoreWebView2ProcessExtendedInfoCollection) -> Result<Vec<(u32, Vec
             let it = e.AssociatedFrameInfos()?.GetIterator()?;
             let mut has = windows::core::BOOL(0);
             it.HasCurrent(&mut has)?;
-            while has.as_bool() {
+            // Both walks have an end of their own: this runs where the windows do, and must not depend on theirs.
+            for _ in 0..500 {
+                if !has.as_bool() { break; }
                 let mut f = it.GetCurrent()?.cast::<ICoreWebView2FrameInfo2>()?;
-                while let Ok(up) = f.ParentFrameInfo() { f = up.cast()?; }
+                for _ in 0..16 { match f.ParentFrameInfo() { Ok(up) => f = up.cast()?, Err(_) => break } }
                 let mut id = 0;
                 f.FrameId(&mut id)?;
                 if !frames.contains(&id) { frames.push(id) }
@@ -153,7 +155,7 @@ impl App {
     fn size_of(&self, t: u32) -> u64 { self.memory.homes.get(&t).map_or(80, |p| p.iter().map(|p| size(*p)).sum()) }
 
     fn locate(&mut self) {
-        if self.memory.asked { return; }
+        if self.memory.asked || !b(K::GIVE) { return; }
         let Some(env) = web::env().and_then(|e| e.cast::<ICoreWebView2Environment13>().ok()) else { return };
         let done = GetProcessExtendedInfosCompletedHandler::create(Box::new(|_, all| {
             let found = all.and_then(|a| read(a).ok()).unwrap_or_default();

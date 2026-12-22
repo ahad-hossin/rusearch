@@ -45,6 +45,7 @@ jobs:
           - '{"memory.lite":false}'
           - '{"memory.lite":false,"memory.renderers":0,"memory.perSite":false,"memory.noSpare":false,"memory.noPrerender":false,"memory.sleep":false}'
           - '{"shield.engine":"builtin"}'
+          - '{"memory.give":false}'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

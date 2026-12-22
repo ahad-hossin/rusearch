@@ -37,7 +37,9 @@ cfg['engine.args'] = [...cfg['engine.args'], `--remote-debugging-port=${PORT}`,
 fs.writeFileSync(path.join(D, 'settings.json'), JSON.stringify(cfg));
 
 const launch = (...a) => { const all = [exe, '--data', native(D), ...a]; return wrap ? spawn(wrap, all, { stdio: 'ignore' }) : spawn(all[0], all.slice(1), { stdio: 'ignore' }); };
-const tell = (...a) => new Promise(r => launch(...a).on('exit', r));
+const state = () => { try { console.log('     ' + fs.readFileSync(path.join(D, 'crash.txt'), 'utf8').trim()); } catch {} try { if (process.platform === 'win32') console.log(execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${path.join(import.meta.dirname, 'state.ps1')}"`, { timeout: 30000 }).toString().trimEnd()); } catch (e) { console.log('     no state:', e.message); } };
+// Handing over takes a moment. When it takes long the program is stuck or gone, and nothing after it would mean anything.
+const tell = (...a) => new Promise(r => { const p = launch(...a); const late = setTimeout(() => { console.log('FAIL the program no longer answers', a.join(' ')); state(); process.exit(1); }, 20000); p.on('exit', () => { clearTimeout(late); r(); }); });
 const run = c => tell('--do', c);
 const pages = async () => { try { return (await (await fetch(`http://127.0.0.1:${PORT}/json`)).json()).filter(t => t.type === 'page'); } catch { return []; } };
 const wait = async (f, ms = 8000) => { const end = Date.now() + ms; let r; do { r = await f(); if (r) return r; await sleep(150); } while (Date.now() < end); return r; };

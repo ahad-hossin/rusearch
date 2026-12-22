@@ -104,6 +104,14 @@ unsafe extern "system" fn hub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
     LRESULT(0)
 }
 
+/// Leaves a note of what went wrong, since the program has no other way to say it.
+fn note_failures(data: PathBuf) {
+    std::panic::set_hook(Box::new(move |p| {
+        let _ = std::fs::create_dir_all(&data);
+        let _ = std::fs::write(data.join("crash.txt"), format!("Rusearch {}\n{p}\n", env!("CARGO_PKG_VERSION")));
+    }));
+}
+
 fn name_of(data: &std::path::Path) -> HSTRING {
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(data.to_string_lossy().to_lowercase().as_bytes());
@@ -112,6 +120,7 @@ fn name_of(data: &std::path::Path) -> HSTRING {
 
 fn main() {
     let args = args();
+    note_failures(args.data.clone());
     let name = name_of(&args.data);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
