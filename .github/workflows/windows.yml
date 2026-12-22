@@ -1,0 +1,17 @@
+name: windows
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Runtime
+        shell: pwsh
+        run: |
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' | Select-Object pv | Out-File wv.txt
+          cargo --version | Out-File -Append wv.txt
+          type wv.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: out, path: wv.txt }
