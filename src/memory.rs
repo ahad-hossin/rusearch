@@ -79,7 +79,7 @@ fn size(pid: u32) -> u64 {
     }).unwrap_or(0)
 }
 
-/// Process and the main frames of the pages with something in it.
+/// Processes that hold whole pages, and the main frames of those.
 fn read(all: ICoreWebView2ProcessExtendedInfoCollection) -> Result<Vec<(u32, Vec<u32>)>> {
     unsafe {
         let mut n = 0;
@@ -103,12 +103,21 @@ fn read(all: ICoreWebView2ProcessExtendedInfoCollection) -> Result<Vec<(u32, Vec
             for _ in 0..500 {
                 if !has.as_bool() { break; }
                 doing(13);
-                let mut f = it.GetCurrent()?.cast::<ICoreWebView2FrameInfo2>()?;
-                for _ in 0..16 { match f.ParentFrameInfo() { Ok(up) => f = up.cast()?, Err(_) => break } }
+                let f = it.GetCurrent()?;
                 doing(14);
-                let mut id = 0;
-                f.FrameId(&mut id)?;
-                if !frames.contains(&id) { frames.push(id) }
+                let f = f.cast::<ICoreWebView2FrameInfo2>()?;
+                doing(15);
+                // Only pages themselves. Asking a frame for the one it is in (ParentFrameInfo) has
+                // WebView2 158 read memory that isn't there, so a process with nothing but frames is left alone.
+                let mut what = COREWEBVIEW2_FRAME_KIND::default();
+                f.FrameKind(&mut what)?;
+                if what == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME {
+                    doing(16);
+                    let mut id = 0;
+                    f.FrameId(&mut id)?;
+                    if !frames.contains(&id) { frames.push(id) }
+                }
+                doing(17);
                 it.MoveNext(&mut has)?;
             }
             out.push((pid as u32, frames));
