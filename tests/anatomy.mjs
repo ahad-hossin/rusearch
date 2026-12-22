@@ -23,7 +23,7 @@ await new Promise(r => server.listen(0, '0.0.0.0', r));
 const N = 8, at = i => `http://site${i % 6}.test:${server.address().port}/p${i}`;
 const PORT = 9300 + Math.floor(Math.random() * 90), RULES = 'MAP *.test 127.0.0.1';
 const set = JSON.parse(extra), more = set['engine.args'] ?? [];
-const cfg = { 'dns.with': 'system', 'memory.give': false, 'privacy.https': false, ...set, 'engine.args': [`--remote-debugging-port=${PORT}`, `--host-resolver-rules="${RULES}"`, ...more] };
+const cfg = { 'dns.with': 'system', 'privacy.https': false, ...set, 'engine.args': [`--remote-debugging-port=${PORT}`, `--host-resolver-rules="${RULES}"`, ...more] };
 fs.writeFileSync(path.join(D, 'settings.json'), JSON.stringify(cfg));
 const launch = (...a) => plain ? spawn(exe, ['--headless=new', '--no-sandbox', `--user-data-dir=${D}`, `--remote-debugging-port=${PORT}`, `--host-resolver-rules=${RULES}`, '--no-proxy-server', ...more, ...a], { stdio: 'ignore' }) : spawn(exe, ['--data', D, ...a], { stdio: 'ignore' });
 const get = async (p, o) => { try { return await (await fetch(`http://127.0.0.1:${PORT}/json${p}`, o)).json(); } catch { return null; } };

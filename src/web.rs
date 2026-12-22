@@ -577,12 +577,6 @@ impl View {
         let mut now = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL::default();
         unsafe { if w.MemoryUsageTargetLevel(&mut now).is_ok() && now != to { let _ = w.SetMemoryUsageTargetLevel(to); } }
     }
-    /// Chromium's number for the page's main frame.
-    pub fn frame(&self) -> Option<u32> {
-        let mut id = 0;
-        unsafe { self.web.cast::<ICoreWebView2_20>().ok()?.FrameId(&mut id).ok()?; }
-        Some(id)
-    }
     pub fn mute(&self, on: bool) {
         if let Ok(w) = self.web.cast::<ICoreWebView2_8>() { unsafe { let _ = w.SetIsMuted(on); } }
     }

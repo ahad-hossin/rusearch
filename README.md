@@ -36,10 +36,10 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 
 ## Memory
 
-A page is kept rather than reloaded. A tab left for five minutes is paused: it stops running, stays in memory as it was, and
-is there at once when you go back. Windows is told to take memory from paused pages first, if it ever needs to. When the PC gets
-tight, hidden pages drop their caches. Only when it runs out is a page unloaded: one at a time, the big one you haven't used
-for longest first, never one with something typed in it, in private, or playing sound. Pointing at a tab wakes it before you click.
+A page is kept rather than reloaded. A tab left for five minutes is paused: it stops running and stays loaded as it was, while
+Windows takes most of it out of RAM. Going back takes about a tenth of a second longer. When the PC runs out of memory a page is
+unloaded: one at a time, the one longest out of use first, never one with something typed in it, in private, or playing sound.
+Pointing at a tab wakes it before you click.
 After a restart, tabs load as you open them.
 
 Pages of one site share a process, and Chromium runs in its lean mode, meant for small machines.

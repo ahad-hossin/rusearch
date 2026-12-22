@@ -104,8 +104,6 @@ unsafe extern "system" fn hub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
     LRESULT(0)
 }
 
-/// What was being done with Chromium last, for the note below.
-pub static DOING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static NOTE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// A fault below Rust: which one, and where, as offsets into the files they are in.
@@ -123,7 +121,7 @@ unsafe extern "system" fn fault(e: *const windows::Win32::System::Diagnostics::D
     if let (Some(r), Some(to)) = ((*e).ExceptionRecord.as_ref(), NOTE.get()) {
         let mut stack = [std::ptr::null_mut(); 40];
         let n = RtlCaptureStackBackTrace(0, &mut stack, None) as usize;
-        let text = format!("Rusearch {}\nfault {:x} at {}, step {}\n{}\n", env!("CARGO_PKG_VERSION"), r.ExceptionCode.0, place(r.ExceptionAddress), DOING.load(Ordering::Relaxed),
+        let text = format!("Rusearch {}\nfault {:x} at {}\n{}\n", env!("CARGO_PKG_VERSION"), r.ExceptionCode.0, place(r.ExceptionAddress),
             stack[..n].iter().map(|a| place(*a)).collect::<Vec<_>>().join(" < "));
         let _ = std::fs::write(to, text);
     }
