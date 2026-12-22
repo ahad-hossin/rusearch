@@ -35,6 +35,8 @@ pub struct View {
     pub soft: bool,
     filtered: bool,
     pub scripts: Vec<String>,
+    /// Counts the times they were cleared: one still on its way in then is out of date.
+    round: u32,
 }
 
 pub type NewWindow = (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral);
@@ -219,7 +221,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], filtered: false };
+        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -519,15 +521,18 @@ impl View {
 
     /// Runs on every document from the next one on. `then` hears when it is in place.
     pub fn at_start(&self, tab: u32, js: &str) {
+        let round = self.round;
         let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, id| {
-            post(move |a| if let Some(v) = a.view_mut(tab) { v.scripts.push(id) });
+            post(move |a| if let Some(v) = a.view_mut(tab) { if v.round == round { v.scripts.push(id) } else { v.drop_script(&id) } });
             Ok(())
         }));
         unsafe { let _ = self.web.AddScriptToExecuteOnDocumentCreated(&h(js), &done); }
     }
     pub fn clear_scripts(&mut self) {
-        for id in self.scripts.drain(..) { unsafe { let _ = self.web.RemoveScriptToExecuteOnDocumentCreated(&h(&id)); } }
+        self.round += 1;
+        for id in std::mem::take(&mut self.scripts) { self.drop_script(&id) }
     }
+    fn drop_script(&self, id: &str) { unsafe { let _ = self.web.RemoveScriptToExecuteOnDocumentCreated(&h(id)); } }
 
     pub fn place(&self, r: RECT, radius: i32) {
         let (was, had) = self.at.replace((r, radius));

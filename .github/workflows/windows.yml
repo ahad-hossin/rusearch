@@ -56,3 +56,20 @@ jobs:
         shell: bash
         run: node tests/memory.mjs dist/Rusearch/rusearch.exe "$SET"
         timeout-minutes: 8
+
+  # What works once may not work every time.
+  again:
+    needs: build
+    if: always()
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: { time: [1, 2, 3, 4] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: Rusearch-windows-x64, path: dist }
+      - run: node tests/e2e.mjs dist/Rusearch/rusearch.exe
+        timeout-minutes: 5

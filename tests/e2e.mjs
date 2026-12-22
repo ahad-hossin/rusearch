@@ -111,11 +111,16 @@ ok('an ad script is blocked, an ordinary one is not', r === 'loaded,blocked' && 
 if (engine >= 119) ok('Global Privacy Control is sent', gpc === '1', gpc);
 
 // Previews. The program only opens one while someone is at the keyboard, so a harmless key is pressed first.
-const press = () => execSync(wrap ? 'xdotool key shift' : `powershell -NoProfile -Command "(New-Object -ComObject WScript.Shell).SendKeys('{F15}')"`);
+// Windows is asked how long ago it saw anyone, which is what the program goes by.
+const key = `Add-Type -Name U -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, System.UIntPtr e); [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref L l); public struct L { public uint cb; public uint t; }';
+  [W.U]::keybd_event(0x7E, 0, 0, [UIntPtr]::Zero); [W.U]::keybd_event(0x7E, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30; $l = New-Object W.U+L; $l.cb = 8; [void][W.U]::GetLastInputInfo([ref]$l); [Environment]::TickCount - $l.t`;
+let idle = '';
+const press = () => { const out = execSync(wrap ? 'xdotool key shift' : `powershell -NoProfile -EncodedCommand ${Buffer.from(key, 'utf16le').toString('base64')}`).toString().trim(); idle = `last seen ${out} ms before, ${new Date().toISOString()}`; };
 async function altClick(p, selector) {
   const { x, y } = JSON.parse(await js(p, `(r => JSON.stringify({ x: r.left + r.width / 2, y: r.top + r.height / 2 }))(document.querySelector('${selector}').getBoundingClientRect())`));
   const w = new WebSocket((await page(p)).webSocketDebuggerUrl);
   await new Promise(r => { w.onopen = r; });
+  await js(p, "window.clicks = []; addEventListener('click', e => clicks.push([e.altKey, e.isTrusted, e.composedPath()[0].localName]), { capture: true }); 1");
   press();
   for (const type of ['mousePressed', 'mouseReleased']) w.send(JSON.stringify({ id: 1, method: 'Input.dispatchMouseEvent', params: { type, x, y, button: 'left', clickCount: 1, modifiers: 1 } }));
   await sleep(300); w.close();
@@ -124,6 +129,7 @@ await tell(W + 'under'); await page('/under'); await sleep(1500);
 await js('/under', "document.querySelector('a').href = '/peek'");
 await altClick('/under', 'a');
 ok('a preview opens over the page', await page('/peek') && await wait(async () => await seen('/peek') === 'visible') && await seen('/under') === 'visible');
+if (!(await pages()).some(t => t.url.includes('/peek'))) console.log('     clicks that got past the browser:', JSON.stringify(await js('/under', 'clicks')), idle, new Date().toISOString());
 const [inner, outer] = [await js('/peek', 'innerWidth'), await js('/under', 'innerWidth')];
 ok('smaller than the page', inner < outer, [inner, outer]);
 await sleep(700);
