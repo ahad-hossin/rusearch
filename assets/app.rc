@@ -1,0 +1,32 @@
+// build.rs fills in the @names@.
+#pragma code_page(65001)
+1 ICON "@ASSETS@/icon.ico"
+1 24 "@ASSETS@/app.manifest"
+1 VERSIONINFO
+FILEVERSION @NUMBERS@
+PRODUCTVERSION @NUMBERS@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Rusearch"
+      VALUE "FileDescription", "Rusearch"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "InternalName", "rusearch"
+      VALUE "LegalCopyright", "MIT licence"
+      VALUE "OriginalFilename", "rusearch.exe"
+      VALUE "ProductName", "Rusearch"
+      VALUE "ProductVersion", "@VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
