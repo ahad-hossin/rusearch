@@ -33,3 +33,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: Rusearch-windows-x64, path: dist }
+  memory:
+    needs: build
+    if: always()
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - '{}'
+          - '{"memory.lite":false}'
+          - '{"memory.lite":false,"memory.renderers":0,"memory.perSite":false,"memory.noSpare":false,"memory.noPrerender":false,"memory.sleep":false}'
+          - '{"shield.engine":"builtin"}'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: Rusearch-windows-x64, path: dist }
+      - name: Measure
+        env: { SET: '${{ matrix.settings }}' }
+        shell: bash
+        run: node tests/memory.mjs dist/Rusearch/rusearch.exe "$SET"
+        timeout-minutes: 8

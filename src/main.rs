@@ -11,6 +11,7 @@ mod downloads;
 mod draw;
 mod history;
 mod keys;
+mod memory;
 mod motion;
 mod net;
 mod omnibox;
@@ -71,6 +72,7 @@ unsafe extern "system" fn hub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
             app::T_SWEEP => post(App::sweep),
             app::T_SUGGEST => post(App::suggest),
             app::T_EDGE => post(App::edge),
+            app::T_HOVER => { let _ = KillTimer(Some(h), app::T_HOVER); post(App::expect) }
             app::T_QUIT => post(App::end),
             app::T_CYCLE => {
                 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};

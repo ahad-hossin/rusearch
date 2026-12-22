@@ -45,6 +45,7 @@ pub const T_SUGGEST: usize = 3;
 pub const T_CYCLE: usize = 4;
 pub const T_EDGE: usize = 5;
 pub const T_QUIT: usize = 6;
+pub const T_HOVER: usize = 7;
 
 pub fn hub() -> HWND { HWND(HUB.load(Ordering::Relaxed) as *mut _) }
 pub fn post(f: impl FnOnce(&mut App) + 'static) { push(Job::App(Box::new(f))) }
@@ -96,6 +97,8 @@ pub struct Tab {
     pub private: bool,
     pub view: Option<View>,
     pub making: bool,
+    /// May tell you of things while out of sight.
+    pub alerts: bool,
     /// 0 when at rest, else how far along in percent.
     pub loading: u8,
     pub sound: bool,
@@ -110,7 +113,7 @@ pub struct Tab {
     by_hand: bool,
     upgraded: Option<String>,
     picking: bool,
-    newwin: Option<NewWindow>,
+    pub newwin: Option<NewWindow>,
     crashed: bool,
     zoom_set: f64,
 }
@@ -162,6 +165,7 @@ pub struct App {
     shield_turn: u32,
     shield_stale: bool,
     pub previews: Vec<crate::preview::Preview>,
+    pub memory: crate::memory::Memory,
     /// The Settings page itself is doing the changing.
     pub from_page: bool,
     /// Profiles looked at for uBlock Origin since the program began.
@@ -186,7 +190,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, previews: vec![], from_page: false, ublock_seen: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, previews: vec![], memory: Default::default(), from_page: false, ublock_seen: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -335,7 +339,6 @@ impl App {
         } else if soft { self.load(t) } else { self.guard(t) }
         self.place(win);
         if self.current().map(|c| self.over(c)) == Some(t) && self.panel.is_none() { if let Some(v) = self.view(t) { v.focus() } }
-        self.limit_live(win);
         self.sweeping();
         self.repaint(win);
     }
@@ -448,7 +451,7 @@ impl App {
         let id = self.next;
         self.next += 1;
         let space = after.and_then(|t| self.tabs.get(&t)).map(|t| t.space).or(self.win(h).map(|w| w.space)).unwrap_or(1);
-        self.tabs.insert(id, Tab { id, win: h, space, url: url.into(), title: String::new(), name: String::new(), pinned: false, private, view: None, making: false,
+        self.tabs.insert(id, Tab { id, win: h, space, url: url.into(), title: String::new(), name: String::new(), pinned: false, private, view: None, making: false, alerts: false,
             loading: 0, sound: false, muted: false, seen: now(), opener: after, scroll: None, past: vec![], typed: false, by_hand: false, upgraded: None, picking: false,
             newwin: None, crashed: false, zoom_set: 0.0 });
         if let Some(w) = self.win_mut(h) {
@@ -515,7 +518,7 @@ impl App {
     }
     /// Loads and places what the window now shows.
     pub fn wake_panes(&mut self, h: isize) {
-        for p in self.panes(h).0 { self.ensure(p) }
+        for p in self.panes(h).0 { self.wake(p); self.ensure(p) }
         self.place(h);
         self.sweeping();
         self.repaint(h);
@@ -527,6 +530,7 @@ impl App {
         if v.url().starts_with(web::ORIGIN) { return; }
         v.ask("[Math.round(scrollX),Math.round(scrollY)]", move |a, r| if let (Some(t), Ok(p)) = (a.tabs.get_mut(&t), serde_json::from_str(&r)) { t.scroll = Some(p) });
         v.ask(include_str!("../assets/scripts/typed.js"), move |a, r| if let Some(t) = a.tabs.get_mut(&t) { t.typed = r == "true" });
+        v.ask("!!window.Notification&&Notification.permission=='granted'", move |a, r| if let Some(t) = a.tabs.get_mut(&t) { t.alerts = r == "true" });
         v.cdp("Page.getNavigationHistory", "{}", move |a, r| a.past(t, &r));
     }
     fn past(&mut self, t: u32, json: &str) {
@@ -958,41 +962,14 @@ impl App {
         let any = i(K::AUTOCLOSE) > 0 || self.tabs.values().any(|t| t.view.as_ref().is_some_and(|v| !v.shown));
         unsafe { if any { SetCoalescableTimer(Some(hub()), T_SWEEP, 20_000, None, 5_000); } else { let _ = KillTimer(Some(hub()), T_SWEEP); } }
     }
-    /// A hidden page that must stay as it is.
-    fn needed(&self, t: &Tab) -> bool {
-        t.view.as_ref().is_none_or(|v| v.shown) || t.sound || t.private || t.newwin.is_some() || t.loading > 0
-            || self.downloads.busy(t.id) || address::host(&t.url).is_some_and(|x| address::host_in(x, &l(K::AWAKE)))
-    }
     pub fn sweep(&mut self) {
         let at = now();
-        if b(K::SLEEP) {
-            let (freeze, drop) = (i(K::FREEZE_MIN) as u64 * 60, i(K::SLEEP_MIN) as u64 * 60);
-            let mut gone = vec![];
-            let mut rest = vec![];
-            for t in self.tabs.values().filter(|t| !self.needed(t) && (!t.pinned || b(K::SLEEP_PINS))) {
-                let idle = at.saturating_sub(t.seen);
-                if drop > 0 && idle >= drop && !(t.typed && b(K::SLEEP_FORMS)) { gone.push(t.id) } else if freeze > 0 && idle >= freeze { rest.push(t.id) }
-            }
-            for t in gone { self.sleep(t) }
-            for t in rest { if let Some(v) = self.view_mut(t) { v.freeze() } }
-            self.limit_live(0);
-        }
+        self.tend();
         if i(K::AUTOCLOSE) > 0 {
             let old: Vec<u32> = self.tabs.values().filter(|t| !t.pinned && !self.shown(t.id) && at.saturating_sub(t.seen) > i(K::AUTOCLOSE) as u64 * 86400).map(|t| t.id).collect();
             for t in old { self.close_tab(t) }
         }
         self.sweeping();
-    }
-    fn limit_live(&mut self, _h: isize) {
-        let most = i(K::MAX_LIVE) as usize;
-        if most == 0 || !b(K::SLEEP) { return; }
-        let live = self.tabs.values().filter(|t| t.view.is_some()).count();
-        if live <= most { return; }
-        // Never one you were just on: going back and forth between a few pages must not reload them.
-        let at = now();
-        let mut can: Vec<(u64, u32)> = self.tabs.values().filter(|t| at.saturating_sub(t.seen) > 120 && !self.needed(t) && !(t.typed && b(K::SLEEP_FORMS)) && (!t.pinned || b(K::SLEEP_PINS))).map(|t| (t.seen, t.id)).collect();
-        can.sort();
-        for (_, t) in can.into_iter().take(live - most) { self.sleep(t) }
     }
     pub fn sleep(&mut self, t: u32) {
         if self.shown(t) { return; }
@@ -1377,6 +1354,7 @@ impl App {
         win::hotkey();
         self.renew_shield();
         self.renew_scripts();
+        self.ublock_everywhere();
         self.changed(K::THEME);
     }
 

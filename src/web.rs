@@ -26,6 +26,7 @@ pub struct View {
     pub ctl: ICoreWebView2Controller,
     pub web: ICoreWebView2,
     host: HWND,
+    tab: u32,
     at: Cell<(RECT, i32)>,
     pub shown: bool,
     pub frozen: bool,
@@ -218,7 +219,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, host, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], filtered: false };
+        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -548,25 +549,39 @@ impl View {
         if self.shown == on { return; }
         self.shown = on;
         unsafe {
-            if on && self.frozen {
-                if let Ok(w) = self.web.cast::<ICoreWebView2_3>() { let _ = w.Resume(); }
-                self.frozen = false;
-            }
+            if on { self.thaw() }
             let _ = self.ctl.SetIsVisible(on);
             let _ = ShowWindow(self.host, if on { SW_SHOWNA } else { SW_HIDE });
-            if b(K::LOW_MEM) || on {
-                if let Ok(w) = self.web.cast::<ICoreWebView2_19>() {
-                    let _ = w.SetMemoryUsageTargetLevel(if on { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW });
-                }
-            }
         }
     }
+    /// Stops the page where it is. All of it stays in memory; Chromium refuses if the page is at something.
     pub fn freeze(&mut self) {
         if self.frozen || self.shown { return; }
-        if let Ok(w) = self.web.cast::<ICoreWebView2_3>() {
-            self.frozen = true;
-            unsafe { let _ = w.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())))); }
-        }
+        let tab = self.tab;
+        let Ok(w) = self.web.cast::<ICoreWebView2_3>() else { return };
+        let done = TrySuspendCompletedHandler::create(Box::new(move |r, ok| {
+            if r.is_err() || !ok { post(move |a| if let Some(v) = a.view_mut(tab) { v.frozen = false }) }
+            Ok(())
+        }));
+        self.frozen = unsafe { w.TrySuspend(&done) }.is_ok();
+    }
+    pub fn thaw(&mut self) {
+        if std::mem::take(&mut self.frozen) { if let Ok(w) = self.web.cast::<ICoreWebView2_3>() { unsafe { let _ = w.Resume(); } } }
+        // Pausing lowers this by itself, and a pause that was refused doesn't put it back.
+        self.level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+    }
+    /// Still running, without its caches.
+    pub fn slim(&self) { self.level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW) }
+    fn level(&self, to: COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
+        let Ok(w) = self.web.cast::<ICoreWebView2_19>() else { return };
+        let mut now = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL::default();
+        unsafe { if w.MemoryUsageTargetLevel(&mut now).is_ok() && now != to { let _ = w.SetMemoryUsageTargetLevel(to); } }
+    }
+    /// Chromium's number for the page's main frame.
+    pub fn frame(&self) -> Option<u32> {
+        let mut id = 0;
+        unsafe { self.web.cast::<ICoreWebView2_20>().ok()?.FrameId(&mut id).ok()?; }
+        Some(id)
     }
     pub fn mute(&self, on: bool) {
         if let Ok(w) = self.web.cast::<ICoreWebView2_8>() { unsafe { let _ = w.SetIsMuted(on); } }

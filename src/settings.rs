@@ -170,16 +170,18 @@ settings! {
     AUTOCLOSE "tabs.autoClose" "Close tabs left alone for", "Pinned tabs stay. 0 for never", Int(0, 0, 90, 1, "days");
 }
 "Memory" / "Tabs you aren't using" {
-    SLEEP "memory.sleep" "Sleep tabs you aren't using", "A resting tab gives its memory back and returns where you left it", Bool(true);
-    FREEZE_MIN "memory.freeze" "Pause a hidden tab after", "Its page stops running but stays loaded. 0 for never", Int(1, 0, 240, 1, "min");
-    SLEEP_MIN "memory.unload" "Unload a hidden tab after", "Its page is let go entirely. 0 for never", Int(15, 0, 1440, 5, "min");
-    MAX_LIVE "memory.live" "Pages kept loaded at once", "Past this the oldest hidden ones sleep, except any you were on in the last two minutes. 0 for no limit", Int(8, 0, 100, 1, "");
-    SLEEP_PINS "memory.pins" "Sleep pinned tabs too", "", Bool(true);
+    SLEEP "memory.sleep" "Rest tabs you aren't using", "They stay loaded and are there at once when you go back. Turn off to leave them running", Bool(true);
+    FREEZE_MIN "memory.freeze" "Pause a hidden tab after", "It stops running and stays in memory just as it was. Tabs playing sound, downloading or allowed to notify you aren't paused. 0 for never", Int(5, 0, 1440, 1, "min");
+    UNLOAD "memory.when" "Unload tabs", "An unloaded tab loads again when you go back to it", Choice("short", &[("short", "Only when the PC runs out of memory"), ("early", "When memory is getting tight"), ("never", "Never")]);
+    EXPECT "memory.expect" "Get a tab ready as you point at it", "Wakes a paused tab, and loads an unloaded one, a moment before you click", Bool(true);
+    SLEEP_MIN "memory.unload" "Also unload after", "Whatever memory there is. 0 for never", Int(0, 0, 10080, 5, "min");
+    MAX_LIVE "memory.live" "Pages kept loaded at most", "0 for no limit", Int(0, 0, 200, 1, "");
+    SLEEP_PINS "memory.pins" "Pinned tabs may be unloaded", "After all the others", Bool(true);
     SLEEP_FORMS "memory.forms" "Keep tabs with something typed", "A page holding unsent text is never unloaded on its own", Bool(true);
     AWAKE "memory.awake" "Sites that never sleep", "One a line", List(&[], "music.youtube.com");
 }
 "Memory" / "Chromium" {
-    LOW_MEM "memory.trim" "Trim hidden tabs at once", "Chromium drops caches of pages you can't see", Bool(true);
+    LOW_MEM "memory.trim" "Trim hidden tabs when memory is tight", "Chromium drops caches of pages you can't see, which it makes again as needed", Bool(true);
     PER_SITE "memory.perSite" "One process per site", "Tabs of the same site share memory", Bool(true);
     NO_SPARE "memory.noSpare" "No spare process", "Chromium keeps an empty page process ready; this gives it back", Bool(true);
     NO_PRERENDER "memory.noPrerender" "Don't load pages ahead", "Sites may ask for the next page to be built out of sight before you choose it; this refuses", Bool(true);

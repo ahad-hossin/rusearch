@@ -36,8 +36,13 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 
 ## Memory
 
-Tabs load only when you look at them. One that is left alone is frozen, then its page is closed; it comes back
-where you were. Pages of one site share a process, and Chromium runs in its lean mode, meant for small machines.
+A page is kept rather than reloaded. A tab left for five minutes is paused: it stops running, stays in memory as it was, and
+is there at once when you go back. Windows is told to take memory from paused pages first, if it ever needs to. When the PC gets
+tight, hidden pages drop their caches. Only when it runs out is a page unloaded: one at a time, the big one you haven't used
+for longest first, never one with something typed in it, in private, or playing sound. Pointing at a tab wakes it before you click.
+After a restart, tabs load as you open them.
+
+Pages of one site share a process, and Chromium runs in its lean mode, meant for small machines.
 
 Ten test sites, all kept loaded, in Chrome 159 on Linux (private memory, medians, few runs; not yet measured on Windows):
 
@@ -46,7 +51,7 @@ Ten test sites, all kept loaded, in Chrome 159 on Linux (private memory, medians
 | Chromium as it comes | 510 MB | 944 MB | 1522 MB |
 | With Rusearch's switches | 395 MB | 678 MB | 828 MB |
 
-In normal use far less is loaded: about eight pages at most, and hidden ones are unloaded after fifteen minutes. The price is that scripts
+The price is that scripts
 which allocate a great deal run slower, by about half in one test. Turn `Lean mode` off if a heavy web app feels slow.
 
 `Settings › Memory` has the times, the most pages kept loaded, and Chromium's own limits. The built-in blocker

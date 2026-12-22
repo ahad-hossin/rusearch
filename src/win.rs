@@ -51,7 +51,7 @@ pub struct Win {
     pub scroll: f32,
     pub full: bool,
     pub page_full: Option<u32>,
-    hover: Option<Hit>,
+    pub hover: Option<Hit>,
     press: Option<(Hit, i32, i32)>,
     drag: Option<u32>,
     before_full: Option<(isize, WINDOWPLACEMENT)>,
@@ -719,7 +719,11 @@ impl App {
             self.place(h);
             return self.repaint(h);
         }
-        if w.hover != hit { w.hover = hit; self.repaint(h) }
+        if w.hover != hit {
+            w.hover = hit;
+            if let Some(Hit::Tab(_)) = hit { unsafe { SetTimer(Some(app::hub()), app::T_HOVER, 120, None); } }
+            self.repaint(h)
+        }
     }
     /// Puts a hidden column away once the pointer has left it.
     pub fn edge(&mut self) {
