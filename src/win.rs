@@ -575,6 +575,19 @@ pub fn create(a: &mut App, at: Option<[i32; 4]>, popup: bool, _fresh: bool) -> i
     });
     let [x, y, w, h] = at.unwrap_or([CW_USEDEFAULT, CW_USEDEFAULT, 1280, 840]);
     let hwnd = unsafe { CreateWindowExW(WS_EX_APPWINDOW, CLASS, w!("Rusearch"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, None, None, Some(inst.into()), None) }.unwrap_or_default();
+    // Inside the screen, whatever its size and scale; a first window in the middle of it.
+    unsafe {
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut r = RECT::default();
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() {
+            let k = m.rcWork;
+            let (kw, kh) = (k.right - k.left, k.bottom - k.top);
+            let z = GetDpiForWindow(hwnd).max(96) as i32;
+            let (w, h) = if at.is_some() { ((r.right - r.left).min(kw), (r.bottom - r.top).min(kh)) } else { ((1280 * z / 96).min(kw * 94 / 100), (840 * z / 96).min(kh * 94 / 100)) };
+            let (x, y) = if at.is_some() { (r.left.min(k.right - w).max(k.left), r.top.min(k.bottom - h).max(k.top)) } else { (k.left + (kw - w) / 2, k.top + (kh - h) / 2) };
+            let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
     let id = hwnd.0 as isize;
     let space = a.wins.iter().max_by_key(|w| w.used).map(|w| w.space).unwrap_or(a.spaces[0].id);
     a.wins.push(Win { id, order: vec![], active: HashMap::new(), splits: vec![], space, used: tick(), popup, folded: false, peek: false, reveal: true, scroll: 0.0, full: false, page_full: None,
