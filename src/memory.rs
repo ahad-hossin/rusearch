@@ -24,6 +24,7 @@ use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTAT
 use windows::Win32::System::Threading::*;
 
 const MB: u64 = 1 << 20;
+fn doing(n: u32) { crate::DOING.store(n, std::sync::atomic::Ordering::Relaxed) }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
 pub enum Room { #[default] Plenty, Tight, Short }
@@ -85,6 +86,7 @@ fn read(all: ICoreWebView2ProcessExtendedInfoCollection) -> Result<Vec<(u32, Vec
         all.Count(&mut n)?;
         let mut out = vec![];
         for x in 0..n {
+            doing(11);
             let e = all.GetValueAtIndex(x)?;
             let p = e.ProcessInfo()?;
             let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
@@ -93,14 +95,17 @@ fn read(all: ICoreWebView2ProcessExtendedInfoCollection) -> Result<Vec<(u32, Vec
             let mut pid = 0;
             p.ProcessId(&mut pid)?;
             let mut frames = vec![];
+            doing(12);
             let it = e.AssociatedFrameInfos()?.GetIterator()?;
             let mut has = windows::core::BOOL(0);
             it.HasCurrent(&mut has)?;
             // Both walks have an end of their own: this runs where the windows do, and must not depend on theirs.
             for _ in 0..500 {
                 if !has.as_bool() { break; }
+                doing(13);
                 let mut f = it.GetCurrent()?.cast::<ICoreWebView2FrameInfo2>()?;
                 for _ in 0..16 { match f.ParentFrameInfo() { Ok(up) => f = up.cast()?, Err(_) => break } }
+                doing(14);
                 let mut id = 0;
                 f.FrameId(&mut id)?;
                 if !frames.contains(&id) { frames.push(id) }
@@ -123,10 +128,12 @@ impl App {
     pub fn tend(&mut self) {
         if !b(K::SLEEP) { return; }
         let at = now();
+        doing(1);
         let room = room_now();
         self.memory.room = room;
         // Which page is where changes with every visit, and asking is cheap.
         self.locate();
+        doing(3);
 
         let pause = i(K::FREEZE_MIN) as u64 * 60;
         let resting: Vec<u32> = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.shown) && !self.busy(t)).map(|t| t.id).collect();
@@ -141,6 +148,7 @@ impl App {
         }
         self.settle();
 
+        doing(4);
         let most = i(K::SLEEP_MIN) as u64 * 60;
         let rests: Vec<Rest> = resting.iter().filter_map(|t| self.tabs.get(t)).filter(|t| !t.private && !(t.typed && b(K::SLEEP_FORMS)) && (!t.pinned || b(K::SLEEP_PINS)))
             .map(|t| Rest { tab: t.id, idle: at.saturating_sub(t.seen), pinned: t.pinned, mb: self.size_of(t.id) }).collect();
@@ -151,6 +159,7 @@ impl App {
         let gone = if most > 0 { rests.iter().find(|r| r.idle >= most).map(|r| r.tab) } else { None }
             .or_else(|| if short { victim(&rests, 120) } else if over { victim(&rests, 300) } else { None });
         if let Some(t) = gone { self.sleep(t) }
+        doing(5);
     }
     fn size_of(&self, t: u32) -> u64 { self.memory.homes.get(&t).map_or(80, |p| p.iter().map(|p| size(*p)).sum()) }
 
@@ -158,17 +167,22 @@ impl App {
         if self.memory.asked || !b(K::GIVE) { return; }
         let Some(env) = web::env().and_then(|e| e.cast::<ICoreWebView2Environment13>().ok()) else { return };
         let done = GetProcessExtendedInfosCompletedHandler::create(Box::new(|_, all| {
+            doing(10);
             let found = all.and_then(|a| read(a).ok()).unwrap_or_default();
+            doing(20);
             post(move |a| a.located(found));
             Ok(())
         }));
+        doing(2);
         self.memory.asked = unsafe { env.GetProcessExtendedInfos(&done) }.is_ok();
     }
     fn located(&mut self, found: Vec<(u32, Vec<u32>)>) {
         self.memory.asked = false;
+        doing(21);
         let mut by = HashMap::new();
         for t in self.tabs.values() { if let Some(f) = t.view.as_ref().and_then(|v| v.frame()) { by.insert(f, t.id); } }
         self.memory.homes.clear();
+        doing(22);
         let mut alive = HashSet::new();
         for (pid, frames) in found {
             alive.insert(pid);
@@ -180,6 +194,7 @@ impl App {
     }
     /// Tells Windows which processes only hold pages at rest.
     fn settle(&mut self) {
+        doing(30);
         let (mut rest, mut used) = (HashSet::new(), HashSet::new());
         for (t, pids) in &self.memory.homes {
             let still = self.tabs.get(t).and_then(|t| t.view.as_ref()).is_some_and(|v| v.frozen);
@@ -187,9 +202,10 @@ impl App {
         }
         rest.retain(|p| !used.contains(p));
         let m = &mut self.memory;
+        let squeeze = match &*crate::settings::s(K::SQUEEZE) { "always" => true, "never" => false, _ => m.room > Room::Plenty };
         for p in &rest {
             if !m.low.contains(p) && priority(*p, true) { m.low.insert(*p); }
-            if m.room > Room::Plenty && m.out.insert(*p) { open(*p, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, |p| unsafe { EmptyWorkingSet(p).is_ok() }); }
+            if squeeze && m.out.insert(*p) { open(*p, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, |p| unsafe { EmptyWorkingSet(p).is_ok() }); }
         }
         for p in m.low.iter().filter(|p| !rest.contains(p)).copied().collect::<Vec<_>>() { priority(p, false); m.low.remove(&p); m.out.remove(&p); }
     }

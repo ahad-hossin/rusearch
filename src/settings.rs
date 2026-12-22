@@ -174,6 +174,7 @@ settings! {
     FREEZE_MIN "memory.freeze" "Pause a hidden tab after", "It stops running and stays in memory just as it was. Tabs playing sound, downloading or allowed to notify you aren't paused. 0 for never", Int(5, 0, 1440, 1, "min");
     UNLOAD "memory.when" "Unload tabs", "An unloaded tab loads again when you go back to it", Choice("short", &[("short", "Only when the PC runs out of memory"), ("early", "When memory is getting tight"), ("never", "Never")]);
     GIVE "memory.give" "Let Windows take from paused tabs first", "When memory runs low, what they hold is compressed or written out before anything you are using", Bool(true);
+    SQUEEZE "memory.squeeze" "Squeeze paused tabs", "Windows compresses what they hold. They stay loaded, and take a moment longer to come back", Choice("tight", &[("always", "As soon as they are paused"), ("tight", "When memory is getting tight"), ("never", "Never")]);
     EXPECT "memory.expect" "Get a tab ready as you point at it", "Wakes a paused tab, and loads an unloaded one, a moment before you click", Bool(true);
     SLEEP_MIN "memory.unload" "Also unload after", "Whatever memory there is. 0 for never", Int(0, 0, 10080, 5, "min");
     MAX_LIVE "memory.live" "Pages kept loaded at most", "0 for no limit", Int(0, 0, 200, 1, "");

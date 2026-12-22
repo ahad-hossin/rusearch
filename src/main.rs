@@ -104,8 +104,36 @@ unsafe extern "system" fn hub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESUL
     LRESULT(0)
 }
 
+/// What was being done with Chromium last, for the note below.
+pub static DOING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static NOTE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// A fault below Rust: which one, and where, as offsets into the files they are in.
+unsafe extern "system" fn fault(e: *const windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+    use windows::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
+    use windows::Win32::System::LibraryLoader::*;
+    let place = |at: *const std::ffi::c_void| {
+        let mut m = HMODULE::default();
+        let mut name = [0u16; 260];
+        if GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, PCWSTR(at.cast()), &mut m).is_err() { return format!("{at:?}"); }
+        let n = GetModuleFileNameW(Some(m), &mut name) as usize;
+        let name = String::from_utf16_lossy(&name[..n]);
+        format!("{}+{:x}", name.rsplit('\\').next().unwrap_or(""), at as usize - m.0 as usize)
+    };
+    if let (Some(r), Some(to)) = ((*e).ExceptionRecord.as_ref(), NOTE.get()) {
+        let mut stack = [std::ptr::null_mut(); 40];
+        let n = RtlCaptureStackBackTrace(0, &mut stack, None) as usize;
+        let text = format!("Rusearch {}\nfault {:x} at {}, step {}\n{}\n", env!("CARGO_PKG_VERSION"), r.ExceptionCode.0, place(r.ExceptionAddress), DOING.load(Ordering::Relaxed),
+            stack[..n].iter().map(|a| place(*a)).collect::<Vec<_>>().join(" < "));
+        let _ = std::fs::write(to, text);
+    }
+    0
+}
+
 /// Leaves a note of what went wrong, since the program has no other way to say it.
 fn note_failures(data: PathBuf) {
+    let _ = NOTE.set(data.join("crash.txt"));
+    unsafe { windows::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter(Some(fault)); }
     std::panic::set_hook(Box::new(move |p| {
         let _ = std::fs::create_dir_all(&data);
         let _ = std::fs::write(data.join("crash.txt"), format!("Rusearch {}\n{p}\n", env!("CARGO_PKG_VERSION")));

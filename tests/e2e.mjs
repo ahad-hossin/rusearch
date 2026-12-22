@@ -10,6 +10,7 @@ const [exe, base] = process.argv.slice(2);
 const wrap = process.env.E2E_WRAP;                 // a program to run it with, such as Wine
 const D = fs.mkdtempSync(path.join(os.tmpdir(), 'rusearch-e2e-'));
 const native = p => wrap ? 'Z:' + p.replaceAll('/', '\\') : p;
+let ended = 'still running';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let good = 0, bad = 0;
 const ok = (name, c, more) => { c ? good++ : bad++; console.log(c ? 'ok  ' : 'FAIL', name, c ? '' : JSON.stringify(more) ?? ''); };
@@ -37,7 +38,7 @@ cfg['engine.args'] = [...cfg['engine.args'], `--remote-debugging-port=${PORT}`,
 fs.writeFileSync(path.join(D, 'settings.json'), JSON.stringify(cfg));
 
 const launch = (...a) => { const all = [exe, '--data', native(D), ...a]; return wrap ? spawn(wrap, all, { stdio: 'ignore' }) : spawn(all[0], all.slice(1), { stdio: 'ignore' }); };
-const state = () => { try { console.log('     ' + fs.readFileSync(path.join(D, 'crash.txt'), 'utf8').trim()); } catch {} try { if (process.platform === 'win32') console.log(execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${path.join(import.meta.dirname, 'state.ps1')}"`, { timeout: 30000 }).toString().trimEnd()); } catch (e) { console.log('     no state:', e.message); } };
+const state = () => { console.log('     the first program:', ended); try { console.log('     ' + fs.readFileSync(path.join(D, 'crash.txt'), 'utf8').trim()); } catch {} try { if (process.platform === 'win32') console.log(execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File "${path.join(import.meta.dirname, 'state.ps1')}"`, { timeout: 30000 }).toString().trimEnd()); } catch (e) { console.log('     no state:', e.message); } };
 // Handing over takes a moment. When it takes long the program is stuck or gone, and nothing after it would mean anything.
 const tell = (...a) => new Promise(r => { const p = launch(...a); const late = setTimeout(() => { console.log('FAIL the program no longer answers', a.join(' ')); state(); process.exit(1); }, 20000); p.on('exit', () => { clearTimeout(late); r(); }); });
 const run = c => tell('--do', c);
@@ -63,6 +64,7 @@ const tabs = () => { try { return JSON.parse(fs.readFileSync(path.join(D, 'sessi
 const seen = p => js(p, 'document.visibilityState');
 
 let first = launch(W + 'one');
+first.on('exit', c => { ended = 'ended with 0x' + (c >>> 0).toString(16); });
 let gone = new Promise(r => first.on('exit', r));
 ok('opens a page', await wait(() => page('/one'), 30000));
 await tell(W + 'two');
