@@ -172,8 +172,8 @@ settings! {
 "Memory" / "Tabs you aren't using" {
     SLEEP "memory.sleep" "Sleep tabs you aren't using", "A resting tab gives its memory back and returns where you left it", Bool(true);
     FREEZE_MIN "memory.freeze" "Pause a hidden tab after", "Its page stops running but stays loaded. 0 for never", Int(1, 0, 240, 1, "min");
-    SLEEP_MIN "memory.unload" "Unload a hidden tab after", "Its page is let go entirely. 0 for never", Int(5, 0, 1440, 5, "min");
-    MAX_LIVE "memory.live" "Pages kept loaded at once", "Past this the oldest hidden ones sleep at once. 0 for no limit", Int(4, 0, 100, 1, "");
+    SLEEP_MIN "memory.unload" "Unload a hidden tab after", "Its page is let go entirely. 0 for never", Int(15, 0, 1440, 5, "min");
+    MAX_LIVE "memory.live" "Pages kept loaded at once", "Past this the oldest hidden ones sleep, except any you were on in the last two minutes. 0 for no limit", Int(8, 0, 100, 1, "");
     SLEEP_PINS "memory.pins" "Sleep pinned tabs too", "", Bool(true);
     SLEEP_FORMS "memory.forms" "Keep tabs with something typed", "A page holding unsent text is never unloaded on its own", Bool(true);
     AWAKE "memory.awake" "Sites that never sleep", "One a line", List(&[], "music.youtube.com");

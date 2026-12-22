@@ -383,8 +383,8 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
             if also || glow > 0.0 { c.round(r, radius, p.ink, 0.06 * if also { 1.0 } else { glow }) }
         }
         let asleep = tab.view.is_none() && !tab.url.is_empty() && !tab.making && b(K::DIM);
-        let alpha = if asleep && !live { 0.5 } else { 1.0 } * fade;
-        let col = if live { p.ink } else if asleep { draw::mix(p.muted, p.frame, 0.35) } else { p.muted };
+        let alpha = if asleep && !live { 0.7 } else { 1.0 } * fade;
+        let col = if live { p.ink } else if asleep { draw::mix(p.muted, p.frame, 0.2) } else { p.muted };
         let col = draw::mix(p.frame, col, fade);
         let small = tab.pinned || l.narrow || r.w() < 60.0 * z;
         let side = 16.0 * z;
@@ -975,7 +975,8 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_MOUSELEAVE | WM_NCMOUSELEAVE => { post(move |a| if let Some(w) = a.win_mut(h) { w.tracking = false; if w.hover.take().is_some() { a.repaint(h) } }); zero }
         WM_LBUTTONDOWN => { let (x, y) = xy(lp); SetCapture(hwnd); post(move |a| a.pressed(h, x, y)); zero }
-        WM_LBUTTONUP => { let (x, y) = xy(lp); let _ = ReleaseCapture(); post(move |a| a.released(h, x, y)); zero }
+        // In this order: letting go of the pointer is itself announced, and that forgets the press.
+        WM_LBUTTONUP => { let (x, y) = xy(lp); post(move |a| a.released(h, x, y)); let _ = ReleaseCapture(); zero }
         WM_LBUTTONDBLCLK => { let (x, y) = xy(lp); SetCapture(hwnd); post(move |a| a.double(h, x, y)); zero }
         WM_CAPTURECHANGED => { post(move |a| if let Some(w) = a.win_mut(h) { w.press = None; w.drag = None }); zero }
         WM_MBUTTONUP => { let (x, y) = xy(lp); post(move |a| match a.hit(h, x, y) { Some(Hit::Tab(t) | Hit::CloseTab(t)) if b(K::MIDDLE_CLOSE) => a.close_tab(t), Some(Hit::Site(n)) => if let (Some(t), Some((u, _))) = (a.active(h), a.top.get(n).cloned()) { a.open_from(t, &u, false); }, _ => {} }); zero }

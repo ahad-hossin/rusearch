@@ -23,6 +23,13 @@ jobs:
       - name: Try the real program
         run: node tests/e2e.mjs dist/Rusearch/rusearch.exe
         timeout-minutes: 6
+      - name: Press the real buttons
+        if: always()
+        run: node tests/mouse.mjs dist/Rusearch/rusearch.exe shots
+        timeout-minutes: 6
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: shots }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: Rusearch-windows-x64, path: dist }

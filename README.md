@@ -46,7 +46,7 @@ Ten test sites, all kept loaded, in Chrome 159 on Linux (private memory, medians
 | Chromium as it comes | 510 MB | 944 MB | 1522 MB |
 | With Rusearch's switches | 395 MB | 678 MB | 828 MB |
 
-In normal use far less is loaded: at most four pages, and hidden ones are unloaded after five minutes. The price is that scripts
+In normal use far less is loaded: about eight pages at most, and hidden ones are unloaded after fifteen minutes. The price is that scripts
 which allocate a great deal run slower, by about half in one test. Turn `Lean mode` off if a heavy web app feels slow.
 
 `Settings › Memory` has the times, the most pages kept loaded, and Chromium's own limits. The built-in blocker

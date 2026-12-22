@@ -975,6 +975,7 @@ impl App {
             }
             for t in gone { self.sleep(t) }
             for t in rest { if let Some(v) = self.view_mut(t) { v.freeze() } }
+            self.limit_live(0);
         }
         if i(K::AUTOCLOSE) > 0 {
             let old: Vec<u32> = self.tabs.values().filter(|t| !t.pinned && !self.shown(t.id) && at.saturating_sub(t.seen) > i(K::AUTOCLOSE) as u64 * 86400).map(|t| t.id).collect();
@@ -987,7 +988,9 @@ impl App {
         if most == 0 || !b(K::SLEEP) { return; }
         let live = self.tabs.values().filter(|t| t.view.is_some()).count();
         if live <= most { return; }
-        let mut can: Vec<(u64, u32)> = self.tabs.values().filter(|t| !self.needed(t) && !(t.typed && b(K::SLEEP_FORMS)) && (!t.pinned || b(K::SLEEP_PINS))).map(|t| (t.seen, t.id)).collect();
+        // Never one you were just on: going back and forth between a few pages must not reload them.
+        let at = now();
+        let mut can: Vec<(u64, u32)> = self.tabs.values().filter(|t| at.saturating_sub(t.seen) > 120 && !self.needed(t) && !(t.typed && b(K::SLEEP_FORMS)) && (!t.pinned || b(K::SLEEP_PINS))).map(|t| (t.seen, t.id)).collect();
         can.sort();
         for (_, t) in can.into_iter().take(live - most) { self.sleep(t) }
     }
