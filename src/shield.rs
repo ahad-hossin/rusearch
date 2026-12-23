@@ -432,10 +432,12 @@ fn files(c: &Config) -> (Value, Vec<(String, String)>) {
         // YouTube has a script of its own, and two that change the same thing trip over each other.
         let mut skip = paused.clone();
         if c.youtube { skip.extend(YOUTUBE.iter().map(|s| s.to_string())) }
-        let part = PART_JS.replacen("SKIP", &json!(skip).to_string(), 1).replacen("ENGINE", &tight(&engine), 1);
+        let part = tight(&PART_JS.replacen("SKIP", &json!(skip).to_string(), 1).replacen("ENGINE", &engine, 1));
         for (i, p) in f.parts.iter().enumerate() {
             let name = format!("p{i}.js");
-            files.push((name.clone(), format!("{part}({});", p.data)));
+            // The two that would end the text, or be lost in it.
+            let data = p.data.replace('\\', "\\\\").replace('\'', "\\'");
+            files.push((name.clone(), format!("{part}('[{data}]');")));
             script(json!({"matches": EVERYWHERE, "include_globs": p.globs, "js": [name], "world": "MAIN", "all_frames": true, "match_origin_as_fallback": true}));
         }
         for (name, text, _) in filters::STAND_INS { files.push((name.to_string(), text.to_string())); }

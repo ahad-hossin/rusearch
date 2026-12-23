@@ -30,7 +30,6 @@ pub struct View {
     at: Cell<(RECT, i32)>,
     pub shown: bool,
     pub frozen: bool,
-    pub tidied: bool,
     /// Blocks through our own process: private tabs, or extensions switched off.
     /// This program itself blocks for this page, request by request: no extension does.
     pub soft: bool,
@@ -225,7 +224,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, tidied: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
+        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -588,14 +587,7 @@ impl View {
         }));
         self.frozen = unsafe { w.TrySuspend(&done) }.is_ok();
     }
-    /// Drops caches and what scripts have left behind. Nothing the page still uses.
-    pub fn tidy(&mut self) {
-        self.tidied = true;
-        self.slim();
-        self.cdp("HeapProfiler.collectGarbage", "{}", |_, _| {});
-    }
     pub fn thaw(&mut self) {
-        self.tidied = false;
         if std::mem::take(&mut self.frozen) { if let Ok(w) = self.web.cast::<ICoreWebView2_3>() { unsafe { let _ = w.Resume(); } } }
         // Pausing lowers this by itself, and a pause that was refused doesn't put it back.
         self.level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);

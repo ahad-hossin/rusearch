@@ -41,7 +41,7 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 
 ## Memory
 
-A page is kept rather than reloaded. A tab left for two minutes throws away what it no longer uses and is paused: it stops running and stays loaded as it was, while
+A page is kept rather than reloaded. A tab left for two minutes is paused: it stops running and stays loaded as it was, while
 Windows takes most of it out of RAM. Going back takes about a tenth of a second longer. When the PC runs out of memory a page is
 unloaded: one at a time, the one longest out of use first, never one with something typed in it, in private, or playing sound.
 Pointing at a tab wakes it before you click.

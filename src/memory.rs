@@ -4,7 +4,7 @@
 //! cannot notice to the one you can, and each waits for a reason:
 //!
 //! 1. Hidden: left alone. Going back and forth costs nothing.
-//! 2. Hidden a while: it throws away what it has no more use for, and is then paused.
+//! 2. Hidden a while: paused.
 //!    It stops running and stays loaded as it was, and Windows takes most of it out of RAM. Coming back takes a tenth of a second.
 //! 3. The PC is getting short: tabs are paused sooner, and hidden ones that can't
 //!    be drop their caches. Coming back is still no reload.
@@ -70,9 +70,7 @@ impl App {
             let Some(v) = &mut t.view else { continue };
             // What tells you of new messages has to keep running to do it.
             let pause = if room > Room::Plenty { pause.min(60) } else { pause };
-            // Paused, a page can't tidy up after itself, so it does that a sweep ahead.
-            if pause > 0 && !alerts && idle + 25 >= pause && !v.tidied && !v.frozen && b(K::TIDY) { v.tidy() }
-            else if pause > 0 && !alerts && idle >= pause { v.freeze() }
+            if pause > 0 && !alerts && idle >= pause { v.freeze() }
             else if room > Room::Plenty && b(K::LOW_MEM) && idle >= 30 { v.slim() }
         }
 

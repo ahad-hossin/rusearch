@@ -376,25 +376,26 @@ pub struct Hide {
 /// A file for the sites whose names begin a certain way.
 pub struct Part { pub globs: Vec<String>, pub data: String }
 struct Site<'a> { name: &'a str, size: usize }
-const PART: usize = 24 << 10;
+/// Each file costs every page process nine kilobytes whether it is used or not, so there are few.
+const PART: usize = 240 << 10;
 /// What follows a dot in nearly every address: a file that began with these would load everywhere.
 const COMMON: &[&str] = &["com", "org", "net", "www", "html", "co"];
 
-/// `all` begins the same way for `n` letters. Small neighbours share a file.
+/// `all` begins the same way for `n` letters. Neighbours share a file until it is full.
 fn split<'a, 'b>(all: &'b [Site<'a>], n: usize, out: &mut Vec<(Vec<&'a str>, Vec<&'b Site<'a>>)>) {
-    let (mut starts, mut sites, mut size) = (vec![], vec![], 0);
     for group in all.chunk_by(|a, b| a.name.as_bytes().get(n) == b.name.as_bytes().get(n)) {
         let start = &group[0].name[..(n + 1).min(group[0].name.len())];
-        let bytes = group.iter().map(|s| s.size).sum::<usize>();
+        let size = |g: &[&Site]| g.iter().map(|s| s.size).sum::<usize>();
+        let group_size = group.iter().map(|s| s.size).sum::<usize>();
         let all_the_same = group.iter().all(|s| s.name == group[0].name);
-        if !all_the_same && (bytes > PART || COMMON.iter().any(|c| c.starts_with(start))) { split(group, n + 1, out); continue; }
-        if size + bytes > PART && !sites.is_empty() { out.push((std::mem::take(&mut starts), std::mem::take(&mut sites))); size = 0; }
-        // `google.*` is on every google.
-        starts.push(start.trim_end_matches('*'));
-        sites.extend(group);
-        size += bytes;
+        if !all_the_same && (group_size > PART / 3 || COMMON.iter().any(|c| c.starts_with(start))) { split(group, n + 1, out); continue; }
+        if out.last().is_none_or(|(_, s)| size(s) + group_size > PART) { out.push((vec![], vec![])) }
+        if let Some((starts, sites)) = out.last_mut() {
+            // `google.*` is on every google.
+            starts.push(start.trim_end_matches('*'));
+            sites.extend(group);
+        }
     }
-    if !sites.is_empty() { out.push((starts, sites)) }
 }
 
 /// Names scriptlets go by, and the one ours has.
@@ -476,7 +477,7 @@ impl HideMaker {
     fn quiet(&mut self, host: &str, q: Quiet) {
  if q == Quiet::Generic { &mut self.generic_off } else { &mut self.all_off }.push(whole_hash(host)) }
     /// The scripts, which must run before a page's own, in files that Chromium loads only where they
-    /// may matter. It keeps to no order between files, so each has all it needs, exceptions too.
+    /// may matter. Any of them may be the only one, so each has its exceptions with it.
     fn files(&self) -> Vec<Part> {
         let script = |i: i32| self.all[if i < 0 { -1 - i } else { i } as usize].0 == Kind::Script;
         let named: BTreeMap<&str, Vec<i32>> = self.named.iter().map(|(n, ids)| (&**n, ids.iter().copied().filter(|i| script(*i) && (*i < 0 || !self.nowhere.contains(&(*i as u32)))).collect::<Vec<_>>())).filter(|(_, v)| !v.is_empty()).collect();
