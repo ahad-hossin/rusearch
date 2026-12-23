@@ -138,7 +138,9 @@ struct Session { spaces: Vec<Space>, wins: Vec<KeptWin> }
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-pub struct State { pub shielded: HashSet<String>, pub ublock: HashMap<String, crate::blocker::Added>, pub ublock_ids: HashMap<String, String>, wipe: HashSet<String>, wipe_what: Vec<String> }
+pub struct State { pub shielded: HashSet<String>, pub ublock: HashMap<String, crate::blocker::Added>, pub ublock_ids: HashMap<String, String>,
+    /// Where the extensions you loaded from a folder are, and the icons you put away.
+    pub ext_dirs: HashMap<String, String>, pub ext_hidden: HashSet<String>, wipe: HashSet<String>, wipe_what: Vec<String> }
 
 pub enum Ask { Rename(u32), NewSpace, RenameSpace(u32) }
 
@@ -186,6 +188,11 @@ pub struct App {
     clearing: usize,
     pub find: Option<(u32, ICoreWebView2Find)>,
     find_term: String,
+    /// What Chromium has in each profile, for the toolbar.
+    pub exts: HashMap<String, Vec<crate::exts::Ext>>,
+    pub popup: Option<crate::popup::Popup>,
+    /// The extension whose popup closed last, and when.
+    pub popup_gone: Option<(String, std::time::Instant)>,
 }
 
 impl App {
@@ -195,7 +202,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, shield_plain: false, shield_again: HashSet::new(), shield_failed: HashMap::new(), previews: vec![], memory: Default::default(), from_page: false, ublock: Default::default(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, shield_plain: false, shield_again: HashSet::new(), shield_failed: HashMap::new(), previews: vec![], memory: Default::default(), from_page: false, ublock: Default::default(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(), exts: HashMap::new(), popup: None, popup_gone: None,
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -282,6 +289,8 @@ impl App {
         for t in self.tabs.values_mut() { if let Some(v) = t.view.take() { v.close() } t.making = false; t.loading = 0; }
         self.find = None;
         self.waiting.clear();
+        self.popup_close();
+        self.exts.clear();
         web::drop_env();
         web::start(&self.data);
     }
@@ -336,6 +345,8 @@ impl App {
         if tab.muted { v.mute(true) }
         tab.view = Some(v);
         let win = tab.win;
+        let p = self.profile_of(t);
+        if !self.exts.contains_key(&p) { self.exts_refresh(&p) }
         self.begin(t);
         self.place(win);
         if self.current().map(|c| self.over(c)) == Some(t) && self.panel.is_none() { if let Some(v) = self.view(t) { v.focus() } }
@@ -581,6 +592,7 @@ impl App {
         let Some(tab) = self.tabs.get(&t) else { return };
         let (h, space, blank) = (tab.win, tab.space, tab.url.is_empty());
         self.close_panel();
+        self.popup_close();
         let before = self.panes(h).0;
         for p in before.iter().filter(|p| **p != t) { self.leave(*p) }
         if let Some(w) = self.win_mut(h) { w.space = space; w.active.insert(space, t); w.reveal = true; }
@@ -678,6 +690,7 @@ impl App {
     pub fn forget(&mut self, t: u32) {
         if self.previews.iter().any(|p| p.parent == t) { self.drop_previews(t); }
         if self.find.as_ref().is_some_and(|f| f.0 == t) { self.find = None; }
+        if self.popup.as_ref().is_some_and(|p| p.opener == t) { self.popup_close() }
         let Some(mut tab) = self.tabs.remove(&t) else { return };
         if let Some((_, d)) = tab.newwin.take() { unsafe { let _ = d.Complete(); } }
         if let Some(v) = tab.view.take() { v.close() }
@@ -1367,6 +1380,7 @@ impl App {
             History => self.internal("history"),
             Downloads => self.internal("downloads"),
             Extensions => self.internal("extensions"),
+            Extension => if let Some(id) = self.exts_of(h).and_then(|e| e.iter().find(|e| e.enabled)).map(|e| e.id.clone()) { self.ext_run(h, &id) },
             Sites => self.internal("sites"),
             Settings => self.internal("settings"),
             ClearData => self.internal("settings#clear-data"),

@@ -179,7 +179,7 @@ fn raw_ecdsa(der: &[u8]) -> Option<[u8; 64]> {
 }
 
 /// A name from the zip as a path that stays inside, on Windows' terms.
-fn safe(name: &str) -> Option<PathBuf> {
+pub(crate) fn safe(name: &str) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for part in name.trim_end_matches('/').split('/') {
         let stem = part.split('.').next()?.trim_end().to_ascii_uppercase();
@@ -216,7 +216,7 @@ fn extract(zip: &[u8], into: &Path) -> Result<(), String> {
 }
 
 /// Reads JSON as Chromium does: a byte order mark and `//` or `/* */` comments are fine.
-fn read_json(path: &Path) -> Option<Map<String, Value>> {
+pub(crate) fn read_json(path: &Path) -> Option<Map<String, Value>> {
     let mut text = Vec::new();
     fs::File::open(path).ok()?.take(MAX_JSON).read_to_end(&mut text).ok()?;
     let mut b = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);

@@ -80,6 +80,7 @@ impl App {
     fn ublock_done(&mut self, profile: String, turn: u64, right: bool) {
         trace!("ublock {turn}: done, right {right}");
         if !self.ublock_mine(&profile, turn) { return; }
+        self.exts_refresh(&profile);
         self.ublock.busy.remove(&profile);
         let again = self.ublock.again.remove(&profile);
         if right && !again { self.ublock.seen.insert(profile); return; }

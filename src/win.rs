@@ -35,6 +35,8 @@ const FRAME: usize = 1;
 pub enum Hit {
     Frame, Tab(u32), CloseTab(u32), Sound(u32), NewTab, Run(Cmd), Address, Min, Max, Close, Space(u32), SideEdge, Divider(usize), Strip, Site(usize), Field(u32), Runtime,
     Marks, Mark(usize), MarkFolder(usize), MarkMore,
+    /// An extension, by its place among its profile's.
+    Ext(usize), Puzzle,
 }
 
 pub struct Win {
@@ -238,7 +240,14 @@ fn layout(a: &App, w: &Win) -> Layout {
         let mut x = bar.l + left;
         if !nav_here { for n in nav.iter().copied() { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn } x += 4.0 * z }
         let ah = (bar_h - 8.0 * z).min(30.0 * z).round();
-        let field = Rect { l: x, t: bar.t + ((bar_h - ah) / 2.0).round(), r: end, b: bar.t + ((bar_h - ah) / 2.0).round() + ah };
+        // Extensions' icons and the puzzle follow the field: as many as leave it room, and the menu has them all.
+        let exts = a.exts_of(w.id);
+        let icons: Vec<usize> = exts.unwrap_or_default().iter().enumerate().filter(|(_, e)| e.enabled && !a.state.ext_hidden.contains(&e.id)).map(|(n, _)| n).collect();
+        let free = if b(K::ADDRESS_MID) { 0.0 } else { 48.0 * z };
+        let spare = ((end - free - x - 200.0 * z) / btn).floor();
+        let cells = if exts.is_none() || spare < 1.0 { 0 } else { icons.len().min(spare as usize - 1) + 1 };
+        let tools = if cells > 0 { cells as f32 * btn + 4.0 * z } else { 0.0 };
+        let field = Rect { l: x, t: bar.t + ((bar_h - ah) / 2.0).round(), r: end - tools, b: bar.t + ((bar_h - ah) / 2.0).round() + ah };
         // What is left beside it is for moving the window by.
         let field = if b(K::ADDRESS_MID) {
             let wide = field.w().min(620.0 * z);
@@ -246,6 +255,8 @@ fn layout(a: &App, w: &Win) -> Layout {
             Rect { l: mid, r: mid + wide, ..field }
         } else { Rect { r: field.r - (48.0 * z).min((field.w() - 120.0 * z).max(0.0)), ..field } };
         l.cells.push((Hit::Address, field));
+        let tx = if b(K::ADDRESS_MID) { end - tools } else { field.r } + 4.0 * z;
+        for n in 0..cells { l.cells.push((icons.get(n).filter(|_| n + 1 < cells).map_or(Hit::Puzzle, |i| Hit::Ext(*i)), Rect::at(tx + n as f32 * btn, y, btn, btn))); }
         let small = ah - 4.0 * z;
         if !w.popup && field.w() > small * 5.0 { for (n, c) in [Cmd::Bookmark, Cmd::ShieldSite].into_iter().enumerate() { l.cells.push((Hit::Run(c), Rect::at(field.r - 2.0 * z - small * (n + 1) as f32, field.t + 2.0 * z, small, small))); } }
         page.t += bar_h;
@@ -544,6 +555,13 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                 mark(c, *hit, *r, &b.title, &|g| match marks.get(&n) { Some(i) => c.image(i, g, 1.0), None => letter(c, &b.title, &b.url, g, p.muted, &p, z) });
             }
             Hit::MarkFolder(n) => if let Some(f) = folders.get(n) { mark(c, *hit, *r, f, &|g| c.icon(Icon::Folder, g, p.muted, 1.3 * z)) }
+            Hit::Ext(n) => if let Some(e) = a.exts_of(w.id).and_then(|e| e.get(n)) {
+                let open = a.popup.as_ref().is_some_and(|p| p.owner == w.id && p.ext == e.id);
+                c.round(r.inset(z), radius, p.ink, 0.07 * if open { 1.0 } else { m.glow(*hit) });
+                let g = r.center((16.0 * z).round(), (16.0 * z).round());
+                match &e.icon { Some(i) => c.image(i, g, 1.0), None => letter(c, &e.name, "", g, p.muted, &p, z) }
+            }
+            Hit::Puzzle => { c.round(r.inset(z), radius, p.ink, 0.07 * m.glow(*hit)); glyph(c, Icon::Puzzle, *r, if hot { p.ink } else { p.muted }) }
             Hit::MarkMore => {
                 c.round(*r, radius, p.ink, 0.07 * m.glow(*hit));
                 c.text("»", *r, &Style { color: if hot { p.ink } else { p.muted }, ..ink }.align(Align::Center));
@@ -911,6 +929,8 @@ impl App {
             Hit::Marks => self.run(Cmd::Bookmarks),
             Hit::Mark(n) => if let Some(u) = self.bookmarks.list.get(n).map(|b| b.url.clone()) { open_mark(self, h, &u, ctrl) },
             Hit::MarkFolder(_) | Hit::MarkMore => later(move || marks_menu(h, hit)),
+            Hit::Ext(n) => if let Some(id) = self.exts_of(h).and_then(|e| e.get(n)).map(|e| e.id.clone()) { self.ext_run(h, &id) },
+            Hit::Puzzle => later(move || puzzle_menu(h)),
             Hit::Min => later(move || unsafe { let _ = ShowWindow(hw(h), SW_MINIMIZE); }),
             Hit::Max => toggle_max(h),
             Hit::Close => close(h),
@@ -1018,6 +1038,30 @@ fn marks_menu(h: isize, hit: Hit) {
     }).flatten() else { return };
     menu(h, items, Some(at));
 }
+/// Every extension that is on, whether its icon shows or not.
+fn puzzle_menu(h: isize) {
+    let Some((items, at)) = with(|a| {
+        let r = layout(a, a.win(h)?).cells.iter().find(|(x, _)| *x == Hit::Puzzle)?.1;
+        let exts = a.exts_of(h)?;
+        let mut items: Vec<Item> = exts.iter().filter(|e| e.enabled).map(|e| { let id = e.id.clone(); row(&menu_text(&e.name), move |a| a.ext_run(h, &id)) }).collect();
+        if !items.is_empty() { items.push(Item::Line) }
+        if exts.iter().any(|e| a.state.ext_hidden.contains(&e.id)) { items.push(row("Show hidden icons", |a| { a.state.ext_hidden.clear(); a.save_state(); for w in &a.wins { invalidate(w.id) } })) }
+        items.push(row("Manage extensions", |a| a.run(Cmd::Extensions)));
+        Some((items, (r.l as i32, r.b as i32)))
+    }).flatten() else { return };
+    menu(h, items, Some(at));
+}
+/// Where an extension's popup hangs from, on the screen: under its icon, or the puzzle when that is out of sight.
+pub fn ext_anchor(a: &App, h: isize, id: &str) -> (i32, i32) {
+    let Some(w) = a.win(h) else { return (0, 0) };
+    let l = layout(a, w);
+    let n = a.exts_of(h).and_then(|e| e.iter().position(|e| e.id == id));
+    let cell = |x: Hit| l.cells.iter().find(|(c, _)| *c == x).map(|(_, r)| *r);
+    let r = n.and_then(|n| cell(Hit::Ext(n))).or_else(|| cell(Hit::Puzzle)).unwrap_or(Rect { l: l.page.r, r: l.page.r, t: l.page.t, b: l.page.t });
+    let mut p = POINT { x: r.r as i32, y: (r.b + 2.0 * dpi(h) as f32 / 96.0) as i32 };
+    unsafe { let _ = ClientToScreen(hw(h), &mut p); }
+    (p.x, p.y)
+}
 fn context(h: isize, x: i32, y: i32) {
     let Some(items) = with(|a| -> Option<Vec<Item>> {
         Some(match a.hit(h, x, y)? {
@@ -1057,6 +1101,15 @@ fn context(h: isize, x: i32, y: i32) {
                 let (edit, gone) = (u.clone(), u.clone());
                 vec![row("Open in new tab", move |a| open_mark(a, h, &u, true)), row("Edit…", move |a| a.internal(&format!("bookmarks#edit={}", address::encode(&edit)))),
                     row("Remove", move |a| { a.bookmarks.remove(&gone); a.marks_changed() })]
+            }
+            Hit::Ext(n) => {
+                let e = a.exts_of(h)?.get(n)?;
+                let (hide, gone, ask) = (e.id.clone(), e.id.clone(), format!("Remove {}?", e.name));
+                let mut v = vec![];
+                if !e.options.is_empty() { let u = format!("chrome-extension://{}/{}", e.id, e.options); v.push(row("Options", move |a| if let Some(t) = a.active(h) { a.open_from(t, &u, true); })) }
+                v.push(row("Hide icon", move |a| { a.state.ext_hidden.insert(hide); a.save_state(); for w in &a.wins { invalidate(w.id) } }));
+                v.push(row("Remove…", move |_| later(move || if confirm(h, &ask) { post(move |a| a.ext_remove(h, gone)) })));
+                v
             }
             Hit::Address => vec![row("Copy address", |a| a.run(Cmd::CopyAddress)), row("Paste and go", |a| a.run(Cmd::PasteGo))],
             _ => {
@@ -1158,14 +1211,14 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_TIMER if wp.0 == FRAME => { let _ = KillTimer(Some(hwnd), FRAME); post(move |a| a.frame(h)); zero }
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => { paint(h); zero }
-        WM_SIZE => { post(move |a| { if let Some(w) = a.win_mut(h) { w.motion.snap = true } a.place(h); a.panel_follow(h); a.sweeping(); a.repaint(h) }); zero }
-        WM_MOVE => { post(move |a| { a.panel_follow(h); a.place_previews(h); for t in a.tabs.values().filter(|t| t.win == h) { if let Some(v) = &t.view { if v.shown { let _ = v.ctl.NotifyParentWindowPositionChanged(); } } } }); zero }
+        WM_SIZE => { post(move |a| { if let Some(w) = a.win_mut(h) { w.motion.snap = true } a.popup_shut_for(h); a.place(h); a.panel_follow(h); a.sweeping(); a.repaint(h) }); zero }
+        WM_MOVE => { post(move |a| { a.popup_shut_for(h); a.panel_follow(h); a.place_previews(h); for t in a.tabs.values().filter(|t| t.win == h) { if let Some(v) = &t.view { if v.shown { let _ = v.ctl.NotifyParentWindowPositionChanged(); } } } }); zero }
         WM_EXITSIZEMOVE => { post(|a| a.dirty()); zero }
         WM_GETMINMAXINFO => { let p = &mut *(lp.0 as *mut MINMAXINFO); let d = GetDpiForWindow(hwnd).max(96) as i32; p.ptMinTrackSize = POINT { x: 380 * d / 96, y: 260 * d / 96 }; zero }
         WM_DPICHANGED => {
             let r = *(lp.0 as *const RECT);
             let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-            post(move |a| { a.place(h); a.repaint(h) });
+            post(move |a| { a.popup_shut_for(h); a.place(h); a.repaint(h) });
             zero
         }
         WM_ACTIVATE => {
