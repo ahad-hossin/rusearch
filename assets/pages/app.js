@@ -576,7 +576,18 @@ const bookmarksPage = () => {
     button('Export…', async () => { const r = await ask('bookmarks.export'); if (r && r.path) toast('Saved to ' + r.path); })), extra, find, box, names);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && !document.querySelector('.card')) load(); });
   pushes.bookmarks = () => { if (!document.querySelector('.card')) load(); };
-  load();
+  // The bookmark bar's Edit comes here as #edit=address. The hash is dropped so that the same one can come again.
+  const edit = () => {
+    const m = /^#edit=(.+)/.exec(location.hash);
+    if (!m) return;
+    history.replaceState(null, '', location.pathname);
+    let url; try { url = decodeURIComponent(m[1]); } catch { return; }
+    const r = rows.find(x => x.url === url);
+    if (!r) return;
+    const f = form(r, () => extra.replaceChildren()); extra.replaceChildren(f); scrollTo(0, 0); f.querySelector('input').focus();
+  };
+  addEventListener('hashchange', () => load().then(edit));
+  load().then(edit);
 };
 
 // ---- downloads

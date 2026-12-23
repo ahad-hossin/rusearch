@@ -198,6 +198,27 @@ impl Bookmarks {
     }
 }
 
+/// What the bookmark bar holds: the bookmarks in no folder, by their place in the list, then the outermost folders.
+pub fn bar(list: &[Bookmark]) -> (Vec<usize>, Vec<String>) { inside(list, "") }
+
+/// The bookmarks right in a folder, and the names of the folders right in it, each as first met.
+pub fn inside(list: &[Bookmark], path: &str) -> (Vec<usize>, Vec<String>) {
+    let (mut here, mut folders) = (vec![], vec![]);
+    for (i, b) in list.iter().enumerate() {
+        if b.folder == path { here.push(i); continue; }
+        let rest = if path.is_empty() { Some(&*b.folder) } else { b.folder.strip_prefix(path).and_then(|r| r.strip_prefix('/')) };
+        if let Some(name) = rest.and_then(|r| r.split('/').next()).filter(|n| !n.is_empty()) { if !folders.iter().any(|f| f == name) { folders.push(name.to_string()) } }
+    }
+    (here, folders)
+}
+
+/// How many of these widths go in the room there is. The button for the rest takes its share only when there is a rest.
+pub fn fit(widths: &[f32], room: f32, more_w: f32) -> usize {
+    if widths.iter().sum::<f32>() <= room { return widths.len(); }
+    let mut used = 0.0;
+    widths.iter().take_while(|w| { used += **w; used <= room - more_w }).count()
+}
+
 /// A list from one of our files. One that can't be read is set aside, not written over.
 fn read_or_keep(file: &str) -> Vec<Bookmark> {
     let Some(data) = store::read(file) else { return vec![] };
@@ -377,6 +398,22 @@ mod tests {
         assert_eq!(b.import_chromium(json), 3);
         assert_eq!(b.list.iter().map(row).collect::<Vec<_>>(), [("A", "https://a.com/", "", 1_700_000_000), ("b.com", "https://b.com/", "X∕Y", 0), ("O", "https://o.com/", "Other bookmarks", 0)]);
         for bad in [&b""[..], b"[]", b"{}", b"{\"roots\":5}", b"{\"roots\":{\"bookmark_bar\":7}}"] { assert_eq!(b.import_chromium(bad), 0); }
+    }
+    #[test]
+    fn the_bar() {
+        let list: Vec<Bookmark> = [("a", ""), ("b", "Work/Tools"), ("c", "Fun"), ("d", "Work"), ("e", ""), ("f", "Work/Tools/Deep"), ("g", "Worker")].iter().map(|(u, f)| Bookmark { url: u.to_string(), folder: f.to_string(), ..Default::default() }).collect();
+        assert_eq!(bar(&list), (vec![0, 4], vec!["Work".to_string(), "Fun".into(), "Worker".into()]));
+        assert_eq!(inside(&list, "Work"), (vec![3], vec!["Tools".to_string()]));
+        assert_eq!(inside(&list, "Work/Tools"), (vec![1], vec!["Deep".to_string()]));
+        assert_eq!(inside(&list, "Work/Tools/Deep"), (vec![5], vec![]));
+        assert_eq!(inside(&list, "None"), (vec![], vec![]));
+        assert_eq!(bar(&[]), (vec![], vec![]));
+        assert_eq!(fit(&[10.0, 10.0, 10.0], 30.0, 8.0), 3);
+        assert_eq!(fit(&[10.0, 10.0, 10.0], 29.0, 8.0), 2);
+        assert_eq!(fit(&[10.0, 10.0, 10.0], 27.0, 8.0), 1);
+        assert_eq!(fit(&[10.0], 5.0, 8.0), 0);
+        assert_eq!(fit(&[10.0], -5.0, 8.0), 0);
+        assert_eq!(fit(&[], 0.0, 8.0), 0);
     }
     #[test]
     fn finding_browsers() {

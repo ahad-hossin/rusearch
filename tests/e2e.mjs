@@ -140,6 +140,13 @@ await altClick('/under', 'a'); await page('/peek'); await sleep(600);
 await run('preview.open');
 ok('it can be kept as a tab, at full size', await wait(async () => tabs().includes(W + 'peek') && await js('/peek', 'innerWidth') === outer), [tabs(), await js('/peek', 'innerWidth'), outer]);
 
+const tall = () => js('/peek', 'innerHeight');
+const high = await tall();
+r = await ask({ do: 'bookmarks.save', old: null, url: W + 'kept', title: 'Kept', folder: '' });
+ok('the first bookmark brings the bookmark bar', r.ok && await wait(async () => await tall() < high), [r, high, await tall()]);
+await run('view.bookmarkBar');
+ok('which can be hidden', await wait(async () => await tall() === high), [high, await tall()]);
+
 await tell(W + 'four'); await page('/four');
 await run('file.closeTab');
 ok('closes a tab', await wait(async () => !tabs().includes(W + 'four')));

@@ -116,7 +116,7 @@ pub fn message(tab: u32, text: &str) {
             reply(tab, id, r.map(|_| with(|a| everything(a)).unwrap_or_default()));
         }
         "bookmarks.importFile" => reply(tab, id, match win::pick(hwnd, false, Some(("Bookmarks", "*.html;*.htm"))) {
-            Some(p) => std::fs::read(p).map_err(|e| e.to_string()).map(|x| with(|a| json!({"added": a.bookmarks.import_html(&String::from_utf8_lossy(&x))})).unwrap_or_default()),
+            Some(p) => std::fs::read(p).map_err(|e| e.to_string()).map(|x| with(|a| { let n = a.bookmarks.import_html(&String::from_utf8_lossy(&x)); a.marks_changed(); json!({"added": n}) }).unwrap_or_default()),
             None => Ok(json!({"added": 0})),
         }),
         "bookmarks.export" => {
@@ -170,13 +170,16 @@ fn answer(a: &mut App, tab: u32, verb: &str, m: &Value) -> Answer {
             let (title, folder) = (t(m, "title"), t(m, "folder"));
             let ok = match m["old"].as_str() { Some(old) => a.bookmarks.update(old, &to, title, folder), None => a.bookmarks.add(&to, title, folder, app::now()) };
             if !ok { return Err("That address is bookmarked already".into()); }
+            a.marks_changed();
             json!({})
         }
-        "bookmarks.remove" => { a.bookmarks.remove(url); json!({}) }
+        "bookmarks.remove" => { a.bookmarks.remove(url); a.marks_changed(); json!({}) }
         "bookmarks.browsers" => json!({"rows": bookmarks::installed_browsers().iter().enumerate().map(|(i, (n, _))| json!({"name": n, "index": i})).collect::<Vec<_>>()}),
         "bookmarks.importBrowser" => {
             let (_, p) = bookmarks::installed_browsers().into_iter().nth(m["index"].as_u64().unwrap_or(u64::MAX) as usize).ok_or("That browser isn't there any more")?;
-            json!({"added": a.bookmarks.import_chromium(&std::fs::read(p).map_err(|e| e.to_string())?)})
+            let n = a.bookmarks.import_chromium(&std::fs::read(p).map_err(|e| e.to_string())?);
+            a.marks_changed();
+            json!({"added": n})
         }
         "downloads.list" => json!({"rows": a.downloads.rows()}),
         "downloads.do" => { a.download_do(m["item"].as_u64().unwrap_or(0) as u32, t(m, "what"))?; json!({}) }

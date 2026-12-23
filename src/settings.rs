@@ -96,6 +96,8 @@ settings! {
     CARD_GAP "look.cardGap" "Room around the card", "", Int(6, 0, 32, 1, "px");
     CARD_R "look.cardRadius" "Corners of the card", "", Int(9, 0, 28, 1, "px");
     ADDRESS_SHOWS "look.address" "The address shows", "In the toolbar, at rest", Choice("site", &[("site", "The site only"), ("full", "The whole address"), ("title", "The page's title")]);
+    ADDRESS_MID "look.addressCentre" "Address in the middle", "A narrower field, centred in the toolbar", Bool(false);
+    MARKS "look.bookmarkBar" "Bookmark bar", "A row of your bookmarks under the toolbar. Hidden while there are none", Bool(true);
     GLYPH "look.glyph" "Tabs show", "The site's icon, a letter, or neither", Choice("icon", &[("icon", "The site's icon"), ("letter", "A letter"), ("none", "Only the title")]);
     CLOSE_BTN "look.close" "Close button on tabs", "", Choice("hover", &[("hover", "Under the pointer"), ("always", "Always"), ("never", "Never")]);
     DIM "look.dim" "Dim sleeping tabs", "A resting tab fades until you go to it", Bool(true);

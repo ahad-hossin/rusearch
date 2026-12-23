@@ -78,6 +78,7 @@ commands! {
     ToggleColumn "view.column" "Hide or show the tabs" "Ctrl+Shift+S";
     ToggleTop "view.top" "Tabs across the top or down the side";
     ToggleBar "view.toolbar" "Show or hide the toolbar";
+    ToggleMarks "view.bookmarkBar" "Show or hide the bookmark bar" "Ctrl+Shift+B";
     FullScreen "view.fullScreen" "Full screen" "F11";
     Reader "view.reader" "Reading mode" "Alt+R";
     Float "view.float" "Float the video" "Alt+P";

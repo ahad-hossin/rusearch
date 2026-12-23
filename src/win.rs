@@ -9,8 +9,8 @@ use crate::keys::Cmd;
 use crate::panel::Mode;
 use crate::settings::{self, b, i, is, s, K};
 use crate::motion::{self, Motion};
-use crate::{address, store, web};
-use std::cell::Cell;
+use crate::{address, bookmarks, store, web};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
@@ -34,6 +34,7 @@ const FRAME: usize = 1;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Hit {
     Frame, Tab(u32), CloseTab(u32), Sound(u32), NewTab, Run(Cmd), Address, Min, Max, Close, Space(u32), SideEdge, Divider(usize), Strip, Site(usize), Field(u32), Runtime,
+    Marks, Mark(usize), MarkFolder(usize), MarkMore,
 }
 
 pub struct Win {
@@ -70,9 +71,25 @@ impl Win {
 }
 
 #[derive(Default)]
-struct Layout { cells: Vec<(Hit, Rect)>, column: Rect, bar: Rect, page: Rect, panes: Vec<(u32, Rect)>, list: Rect, list_h: f32, top: bool, narrow: bool, round: f32 }
+struct Layout { cells: Vec<(Hit, Rect)>, column: Rect, bar: Rect, marks: Rect, page: Rect, panes: Vec<(u32, Rect)>, list: Rect, list_h: f32, top: bool, narrow: bool, round: f32 }
 
-thread_local! { static USED: Cell<u64> = const { Cell::new(0) }; }
+thread_local! {
+    static USED: Cell<u64> = const { Cell::new(0) };
+    static WIDE: RefCell<((String, u32, u32), HashMap<String, f32>)> = RefCell::default();
+}
+/// How wide a name on the bookmark bar is, remembered: the layout is made again at every move of the pointer.
+fn label_w(text: &str, size: f32, dpi: u32) -> f32 {
+    // More than this never shows.
+    let text = &text[..text.char_indices().nth(64).map_or(text.len(), |(i, _)| i)];
+    WIDE.with_borrow_mut(|(key, known)| {
+        let font = s(K::FONT);
+        if key.0 != *font || key.1 != size.to_bits() || key.2 != dpi || known.len() > 2000 { known.clear(); *key = (font.to_string(), size.to_bits(), dpi); }
+        if let Some(w) = known.get(text) { return *w; }
+        let w = draw::measure(text, &Style::new(size, 0));
+        known.insert(text.into(), w);
+        w
+    })
+}
 fn tick() -> u64 { USED.with(|u| { u.set(u.get() + 1); u.get() }) }
 fn hw(h: isize) -> HWND { HWND(h as *mut _) }
 pub fn dpi(h: isize) -> u32 { match unsafe { GetDpiForWindow(hw(h)) } { 0 => 96, d => d } }
@@ -200,32 +217,62 @@ fn layout(a: &App, w: &Win) -> Layout {
             slid(&mut l, if right { width } else { -width } * (1.0 - f), 0.0);
         }
     }
+    // The room at the card's sides. What is over the card starts and ends where it does.
+    let card = b(K::CARD) && !w.popup && !w.full;
+    let g = if card { px(K::CARD_GAP) } else if w.popup { 6.0 * z } else { 0.0 };
+    let near = !l.column.is_empty() && !l.top;
+    let left = if near && !right { g * (1.0 - f) } else { g };
+    let side = if near && right { g * (1.0 - f) } else { g };
     if bar_on {
         let bar = Rect { b: page.t + bar_h, ..page };
         l.bar = bar;
         l.cells.push((Hit::Frame, bar));
-        let mut end = bar.r - 6.0 * z;
-        if l.top && !hidden || right && !l.narrow && !hidden { } else { caption(&mut l, bar); end = bar.r - cw * 3.0 - 6.0 * z; }
+        let mut end = bar.r - side;
+        if l.top && !hidden || right && !l.narrow && !hidden { } else { caption(&mut l, bar); end = bar.r - cw * 3.0 - 10.0 * z; }
         let y = bar.t + (bar_h - btn) / 2.0;
-        let mut x = bar.l + 6.0 * z;
-        if !nav_here { for n in nav { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn } }
+        let mut x = bar.l + left;
+        if !nav_here { for n in nav { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn } x += 4.0 * z }
         let ah = (bar_h - 8.0 * z).min(30.0 * z).round();
-        let field = Rect { l: x + 4.0 * z, t: bar.t + ((bar_h - ah) / 2.0).round(), r: end - 4.0 * z, b: bar.t + ((bar_h - ah) / 2.0).round() + ah };
-        // No wider than an address needs; what is left is for moving the window by.
-        let wide = field.w().min(620.0 * z);
-        let mid = ((bar.l + bar.r - wide) / 2.0).clamp(field.l, field.r - wide).round();
-        let field = Rect { l: mid, r: mid + wide, ..field };
+        let field = Rect { l: x, t: bar.t + ((bar_h - ah) / 2.0).round(), r: end, b: bar.t + ((bar_h - ah) / 2.0).round() + ah };
+        // What is left beside it is for moving the window by.
+        let field = if b(K::ADDRESS_MID) {
+            let wide = field.w().min(620.0 * z);
+            let mid = ((bar.l + bar.r - wide) / 2.0).clamp(field.l, field.r - wide).round();
+            Rect { l: mid, r: mid + wide, ..field }
+        } else { Rect { r: (field.r - 48.0 * z).max(field.l), ..field } };
         l.cells.push((Hit::Address, field));
         let small = ah - 4.0 * z;
         if !w.popup && field.w() > small * 5.0 { for (n, c) in [Cmd::Bookmark, Cmd::ShieldSite].into_iter().enumerate() { l.cells.push((Hit::Run(c), Rect::at(field.r - 2.0 * z - small * (n + 1) as f32, field.t + 2.0 * z, small, small))); } }
         page.t += bar_h;
     }
-    if b(K::CARD) && !w.popup && !w.full {
-        let g = px(K::CARD_GAP);
-        let near = !l.column.is_empty() && !l.top;
-        let left = if near && !right { g * (1.0 - f) } else { g };
-        let side = if near && right { g * (1.0 - f) } else { g };
-        page = Rect { l: page.l + left, t: page.t + if l.bar.is_empty() && !(l.top && f >= 1.0) { g } else { 0.0 }, r: page.r - side, b: page.b - g };
+    let (tops, folders) = if b(K::MARKS) && !w.popup && !w.full { bookmarks::bar(&a.bookmarks.list) } else { Default::default() };
+    if !tops.is_empty() || !folders.is_empty() {
+        let row = Rect { b: page.t + (28.0 * z).round(), ..page };
+        l.marks = row;
+        l.cells.push((Hit::Frame, row));
+        let (ch, size) = ((22.0 * z).round(), i(K::FONT_SZ) as f32 * z);
+        let y = row.t + ((row.h() - ch) / 2.0).round();
+        let more = ch + 2.0 * z;
+        let mut x = row.l + left;
+        l.cells.push((Hit::Marks, Rect::at(x, y, more, ch)));
+        x += more + 9.0 * z;
+        let room = row.r - side - x;
+        let names = tops.iter().map(|n| (Hit::Mark(*n), &*a.bookmarks.list[*n].title)).chain(folders.iter().enumerate().map(|(n, f)| (Hit::MarkFolder(n), &**f)));
+        // Measured only until the row is full.
+        let (mut all, mut sum) = (vec![], 0.0);
+        for (hit, name) in names {
+            if sum > room { break; }
+            let wide = (label_w(name, size, dpi(w.id)).min(140.0 * z) + 40.0 * z).round();
+            sum += wide;
+            all.push((hit, wide));
+        }
+        let n = bookmarks::fit(&all.iter().map(|x| x.1).collect::<Vec<_>>(), room, more);
+        for (hit, wide) in &all[..n] { l.cells.push((*hit, Rect::at(x, y, wide - 2.0 * z, ch))); x += wide; }
+        if n < tops.len() + folders.len() && room >= more { l.cells.push((Hit::MarkMore, Rect::at(x, y, more, ch))); }
+        page.t = row.b;
+    }
+    if card {
+        page = Rect { l: page.l + left, t: page.t + if l.bar.is_empty() && l.marks.is_empty() && !(l.top && f >= 1.0) { g } else { 0.0 }, r: page.r - side, b: page.b - g };
         l.round = px(K::CARD_R);
     }
     if out {
@@ -325,9 +372,11 @@ fn paint(h: isize) {
         }
         let mut tops = HashMap::new();
         for (x, _) in &l.cells { if let Hit::Site(n) = x { let u = a.top[*n].0.clone(); if let Some(i) = a.icon(&u) { tops.insert(*n, i); } } }
+        let mut marks = HashMap::new();
+        for (x, _) in &l.cells { if let Hit::Mark(n) = x { let u = a.bookmarks.list[*n].url.clone(); if let Some(i) = a.icon(&u) { marks.insert(*n, i); } } }
         wall(a, &l);
         let a = &*a;
-        draw::paint(hw(h), |c, _| draw_all(a, &a.wins[at], &l, c, &icons, &tops));
+        draw::paint(hw(h), |c, _| draw_all(a, &a.wins[at], &l, c, &icons, &tops, &marks));
     });
     if done.is_none() { unsafe { let _ = ValidateRect(Some(hw(h)), None); } later(move || invalidate(h)); }
 }
@@ -351,7 +400,7 @@ fn wall(a: &mut App, l: &Layout) {
     }
 }
 
-fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::rc::Rc<draw::Bitmap>>, tops: &HashMap<usize, std::rc::Rc<draw::Bitmap>>) {
+fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::rc::Rc<draw::Bitmap>>, tops: &HashMap<usize, std::rc::Rc<draw::Bitmap>>, marks: &HashMap<usize, std::rc::Rc<draw::Bitmap>>) {
     let z = dpi(w.id) as f32 / 96.0;
     let p = Palette::now();
     let act = a.active(w.id);
@@ -404,6 +453,14 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
         } else if tab.sound || tab.muted { c.icon(if tab.muted { Icon::Muted } else { Icon::Sound }, Rect::at(r.r - 13.0 * z, r.t + 2.0 * z, 11.0 * z, 11.0 * z), p.muted, 1.2 * z) }
         if tab.loading > 0 && b(K::LOADLINE) && (!live || l.bar.is_empty()) { c.round(Rect::at(r.l + 8.0 * z, r.b - 2.5 * z, (r.w() - 16.0 * z) * tab.loading as f32 / 100.0, 2.0 * z), z, p.accent, 1.0) }
     };
+    let folders = if l.marks.is_empty() { vec![] } else { bookmarks::bar(&a.bookmarks.list).1 };
+    // A cell of the bookmark bar: its picture, then its name.
+    let mark = |c: &Canvas, hit: Hit, r: Rect, name: &str, picture: &dyn Fn(Rect)| {
+        c.round(r, radius, p.ink, 0.07 * m.glow(hit));
+        let g = Rect::at(r.l + 7.0 * z, r.t + (r.h() - 16.0 * z) / 2.0, 16.0 * z, 16.0 * z);
+        picture(g);
+        c.text(name, Rect { l: g.r + 6.0 * z, r: r.r - 7.0 * z, ..r }, &Style { color: if w.hover == Some(hit) { p.ink } else { p.muted }, ..ink });
+    };
     let each = |c: &Canvas, scrolled: bool| for (hit, r) in &l.cells {
         let hot = w.hover == Some(*hit);
         let in_list = match hit { Hit::Tab(t) | Hit::CloseTab(t) | Hit::Sound(t) => !a.tabs[t].pinned, Hit::NewTab => !l.top, _ => false };
@@ -453,7 +510,7 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                 let style = Style { color: if tab.url.is_empty() { p.muted } else { p.ink }, ..ink };
                 let room = Rect { l: r.l + 60.0 * z, r: r.r - 60.0 * z, ..*r };
                 let side = 14.0 * z;
-                if is(K::ADDRESS_SHOWS, "full") || room.w() < 80.0 * z {
+                if !b(K::ADDRESS_MID) || is(K::ADDRESS_SHOWS, "full") || room.w() < 80.0 * z {
                     if !quiet { c.icon(icon, Rect::at(r.l + 9.0 * z, r.t + (r.h() - side) / 2.0, side, side), col, 1.2 * z) }
                     c.text(&text, Rect { l: r.l + if quiet { 11.0 } else { 29.0 } * z, r: r.r - 10.0 * z, ..*r }, &style);
                 } else {
@@ -471,6 +528,19 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                 if *hit == Hit::Close { c.fill_a(*r, 0xc42b1c, glow) } else { c.fill_a(*r, p.ink, 0.07 * glow) }
                 let icon = match hit { Hit::Min => Icon::Min, Hit::Close => Icon::Close, _ => if unsafe { IsZoomed(hw(w.id)).as_bool() } { Icon::Restore } else { Icon::Max } };
                 c.icon(icon, r.center(10.0 * z, 10.0 * z), if red { 0xffffff } else { p.ink }, z.max(1.0));
+            }
+            Hit::Marks => {
+                c.round(*r, radius, p.ink, 0.07 * m.glow(*hit));
+                glyph(c, Icon::Grid, *r, if hot { p.ink } else { p.muted });
+                c.fill(Rect::at((r.r + 4.0 * z).round(), r.t + 4.0 * z, z.round().max(1.0), r.h() - 8.0 * z), p.hairline);
+            }
+            Hit::Mark(n) => if let Some(b) = a.bookmarks.list.get(n) {
+                mark(c, *hit, *r, &b.title, &|g| match marks.get(&n) { Some(i) => c.image(i, g, 1.0), None => letter(c, &b.title, &b.url, g, p.muted, &p, z) });
+            }
+            Hit::MarkFolder(n) => if let Some(f) = folders.get(n) { mark(c, *hit, *r, f, &|g| c.icon(Icon::Folder, g, p.muted, 1.3 * z)) }
+            Hit::MarkMore => {
+                c.round(*r, radius, p.ink, 0.07 * m.glow(*hit));
+                c.text("»", *r, &Style { color: if hot { p.ink } else { p.muted }, ..ink }.align(Align::Center));
             }
             Hit::Space(id) => {
                 let on = w.space == id;
@@ -710,7 +780,7 @@ impl App {
         let l = layout(self, w);
         let blank = l.panes.iter().any(|(t, _)| self.tabs.get(t).is_some_and(|t| t.view.is_none()));
         if blank { return self.repaint(h); }
-        for r in [l.column, l.bar] { if !r.is_empty() { unsafe { let _ = InvalidateRect(Some(hw(h)), Some(&r.to_rect()), false); } } }
+        for r in [l.column, l.bar, l.marks] { if !r.is_empty() { unsafe { let _ = InvalidateRect(Some(hw(h)), Some(&r.to_rect()), false); } } }
     }
 
     fn hit(&self, h: isize, x: i32, y: i32) -> Option<Hit> {
@@ -832,6 +902,9 @@ impl App {
             Hit::Field(t) => { if self.active(h) != Some(t) { self.activate(t) } else { self.open_address(true) } }
             Hit::Site(n) => if let (Some(t), Some((u, _))) = (self.active(h), self.top.get(n).cloned()) { if ctrl { self.open_from(t, &u, false); } else { self.close_panel(); self.go(t, &u) } },
             Hit::Space(id) => self.go_space(id),
+            Hit::Marks => self.run(Cmd::Bookmarks),
+            Hit::Mark(n) => if let Some(u) = self.bookmarks.list.get(n).map(|b| b.url.clone()) { open_mark(self, h, &u, ctrl) },
+            Hit::MarkFolder(_) | Hit::MarkMore => later(move || marks_menu(h, hit)),
             Hit::Min => later(move || unsafe { let _ = ShowWindow(hw(h), SW_MINIMIZE); }),
             Hit::Max => toggle_max(h),
             Hit::Close => close(h),
@@ -872,25 +945,75 @@ impl App {
 }
 fn toggle_max(h: isize) { later(move || unsafe { let _ = ShowWindow(hw(h), if IsZoomed(hw(h)).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); }) }
 
-/// Shows a menu and runs what was picked. `None` is a line between.
-fn menu(h: isize, items: Vec<Option<(String, Box<dyn FnOnce(&mut App)>)>>) {
+enum Item { Line, Row(String, Box<dyn FnOnce(&mut App)>), Sub(String, Vec<Item>) }
+fn row(t: &str, f: impl FnOnce(&mut App) + 'static) -> Item { Item::Row(t.to_string(), Box::new(f)) }
+
+/// Shows a menu and runs what was picked: at the pointer, or at a place in the window.
+fn menu(h: isize, items: Vec<Item>, at: Option<(i32, i32)>) {
+    fn fill(m: HMENU, items: Vec<Item>, leaves: &mut Vec<Box<dyn FnOnce(&mut App)>>) {
+        for x in items {
+            let _ = unsafe { match x {
+                Item::Line => AppendMenuW(m, MF_SEPARATOR, 0, None),
+                Item::Row(t, f) => { leaves.push(f); AppendMenuW(m, MF_STRING, leaves.len(), &HSTRING::from(t)) }
+                Item::Sub(t, inner) => { let Ok(sub) = CreatePopupMenu() else { continue }; fill(sub, inner, leaves); AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(t)) }
+            } };
+        }
+    }
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
-        for (n, x) in items.iter().enumerate() {
-            let _ = match x { Some((t, _)) => AppendMenuW(m, MF_STRING, n + 1, &HSTRING::from(t.as_str())), None => AppendMenuW(m, MF_SEPARATOR, 0, None) };
-        }
+        let mut leaves = vec![];
+        fill(m, items, &mut leaves);
         let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
+        match at { Some((x, y)) => { p = POINT { x, y }; let _ = ClientToScreen(hw(h), &mut p); } None => { let _ = GetCursorPos(&mut p); } }
         let _ = SetForegroundWindow(hw(h));
         let got = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hw(h), None).0 as usize;
+        // Takes the menus inside it along.
         let _ = DestroyMenu(m);
-        if let Some(Some((_, f))) = got.checked_sub(1).and_then(|n| items.into_iter().nth(n)) { app::push(app::Job::App(f)) }
+        if let Some(f) = got.checked_sub(1).and_then(|n| leaves.into_iter().nth(n)) { app::push(app::Job::App(f)) }
     }
 }
+/// A bookmark's or a folder's name, as a menu wants it.
+fn menu_text(t: &str) -> String {
+    let mut out: String = t.chars().take(60).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if t.chars().nth(60).is_some() { out.push('…') }
+    out.replace('&', "&&")
+}
+/// Opens a bookmark as the bookmarks page does: web addresses and files, nothing else.
+fn open_mark(a: &mut App, h: isize, url: &str, behind: bool) {
+    if !address::is_http(url) && !url.starts_with("file:") { return; }
+    match a.active(h) {
+        Some(t) if behind => { a.open_from(t, url, false); }
+        Some(t) => { a.close_panel(); a.go(t, url) }
+        None => { a.open_in_front(url); }
+    }
+}
+/// What is right inside a folder, folders first, and so on down.
+fn mark_rows(a: &App, h: isize, path: &str) -> Vec<Item> {
+    let (here, folders) = bookmarks::inside(&a.bookmarks.list, path);
+    folders.iter().map(|f| Item::Sub(menu_text(f), mark_rows(a, h, &format!("{path}/{f}")))).chain(here.into_iter().map(|n| mark_row(a, h, n))).collect()
+}
+fn mark_row(a: &App, h: isize, n: usize) -> Item {
+    let b = &a.bookmarks.list[n];
+    let u = b.url.clone();
+    row(&menu_text(&b.title), move |a| open_mark(a, h, &u, false))
+}
+/// The menu under a folder of the bookmark bar, or under the button for what didn't fit.
+fn marks_menu(h: isize, hit: Hit) {
+    let Some((items, at)) = with(|a| {
+        let l = layout(a, a.win(h)?);
+        let r = l.cells.iter().find(|(x, _)| *x == hit)?.1;
+        let (tops, folders) = bookmarks::bar(&a.bookmarks.list);
+        let items = if let Hit::MarkFolder(n) = hit { mark_rows(a, h, folders.get(n)?) } else {
+            let seen = |x: Hit| l.cells.iter().any(|(c, _)| *c == x);
+            tops.iter().filter(|n| !seen(Hit::Mark(**n))).map(|n| mark_row(a, h, *n))
+                .chain(folders.iter().enumerate().filter(|(n, _)| !seen(Hit::MarkFolder(*n))).map(|(_, f)| Item::Sub(menu_text(f), mark_rows(a, h, f)))).collect()
+        };
+        Some((items, (r.l as i32, r.b as i32)))
+    }).flatten() else { return };
+    menu(h, items, Some(at));
+}
 fn context(h: isize, x: i32, y: i32) {
-    type Row = Option<(String, Box<dyn FnOnce(&mut App)>)>;
-    fn row(t: &str, f: impl FnOnce(&mut App) + 'static) -> Row { Some((t.to_string(), Box::new(f))) }
-    let Some(items) = with(|a| -> Option<Vec<Row>> {
+    let Some(items) = with(|a| -> Option<Vec<Item>> {
         Some(match a.hit(h, x, y)? {
             Hit::Tab(t) | Hit::CloseTab(t) | Hit::Sound(t) => {
                 let tab = &a.tabs[&t];
@@ -903,14 +1026,14 @@ fn context(h: isize, x: i32, y: i32) {
                     v.push(row("Duplicate", move |a| { a.open_from(t, &u, true); }));
                     let u = tab.url.clone();
                     v.push(row("Copy address", move |_| copy(&App::shown_url(&u))));
-                    v.push(None);
+                    v.push(Item::Line);
                     if let Some(o) = act.filter(|o| *o != t) { v.push(row("Open beside this page", move |a| a.join(o, t))) }
                     if a.panes(h).0.len() > 1 && a.panes(h).0.contains(&t) { v.push(row("Separate from split view", move |a| { if let Some(w) = a.win_mut(h) { w.unsplit(t) } a.wake_panes(h) })) }
                     v.push(row("Move to a new window", move |a| a.to_window(t, None)));
                     for s in a.spaces.iter().filter(|s| s.id != tab.space) { let id = s.id; v.push(row(&format!("Move to {}", s.name.replace('&', "&&")), move |a| to_space(a, t, id))) }
                     v.push(row(if tab.muted { "Unmute" } else { "Mute" }, move |a| a.mute(t)));
                     v.push(row("Put to sleep", move |a| a.put_away(t)));
-                    v.push(None);
+                    v.push(Item::Line);
                 }
                 v.push(row("Close", move |a| a.close_tab(t)));
                 v.push(row("Close other tabs", move |a| { a.activate(t); a.run(Cmd::CloseOthers) }));
@@ -919,25 +1042,32 @@ fn context(h: isize, x: i32, y: i32) {
             }
             Hit::Space(id) => {
                 let own = a.spaces.iter().any(|s| s.id == id && !s.profile.is_empty());
-                let mut v = vec![row("Rename…", move |a| a.rename_space(id)), row(if own { "Share sign-ins with other spaces" } else { "Give it its own sign-ins" }, move |a| a.space_profile(id)), None, row("New space…", |a| a.run(Cmd::NewSpace))];
+                let mut v = vec![row("Rename…", move |a| a.rename_space(id)), row(if own { "Share sign-ins with other spaces" } else { "Give it its own sign-ins" }, move |a| a.space_profile(id)), Item::Line, row("New space…", |a| a.run(Cmd::NewSpace))];
                 if a.spaces.len() > 1 { v.push(row("Delete space…", move |a| { a.go_space(id); a.run(Cmd::DeleteSpace) })) }
                 v
+            }
+            Hit::Mark(n) => {
+                let u = a.bookmarks.list.get(n)?.url.clone();
+                let (edit, gone) = (u.clone(), u.clone());
+                vec![row("Open in new tab", move |a| open_mark(a, h, &u, true)), row("Edit…", move |a| a.internal(&format!("bookmarks#edit={}", address::encode(&edit)))),
+                    row("Remove", move |a| { a.bookmarks.remove(&gone); a.marks_changed() })]
             }
             Hit::Address => vec![row("Copy address", |a| a.run(Cmd::CopyAddress)), row("Paste and go", |a| a.run(Cmd::PasteGo))],
             _ => {
                 let has = !a.closed.is_empty();
                 let mut v = vec![row("New tab", move |a| a.new_tab(h, false)), row("New private tab", move |a| a.new_tab(h, true)), row("New window", |a| a.run(Cmd::NewWindow)), row("New space…", |a| a.run(Cmd::NewSpace))];
                 if has { v.push(row("Reopen closed tab", |a| a.run(Cmd::Reopen))) }
-                v.push(None);
+                v.push(Item::Line);
                 v.push(row("Tabs across the top or down the side", |a| a.run(Cmd::ToggleTop)));
                 v.push(row("Show or hide the toolbar", |a| a.run(Cmd::ToggleBar)));
+                v.push(row("Show or hide the bookmark bar", |a| a.run(Cmd::ToggleMarks)));
                 v.push(row("Extensions", |a| a.run(Cmd::Extensions)));
                 v.push(row("Settings", |a| a.run(Cmd::Settings)));
                 v
             }
         })
     }).flatten() else { return };
-    menu(h, items);
+    menu(h, items, None);
 }
 fn to_space(a: &mut App, t: u32, id: u32) {
     let Some(h) = a.tabs.get(&t).map(|t| t.win) else { return };
@@ -996,7 +1126,8 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_LBUTTONUP => { let (x, y) = xy(lp); post(move |a| a.released(h, x, y)); let _ = ReleaseCapture(); zero }
         WM_LBUTTONDBLCLK => { let (x, y) = xy(lp); SetCapture(hwnd); post(move |a| a.double(h, x, y)); zero }
         WM_CAPTURECHANGED => { post(move |a| if let Some(w) = a.win_mut(h) { w.press = None; w.drag = None }); zero }
-        WM_MBUTTONUP => { let (x, y) = xy(lp); post(move |a| match a.hit(h, x, y) { Some(Hit::Tab(t) | Hit::CloseTab(t)) if b(K::MIDDLE_CLOSE) => a.close_tab(t), Some(Hit::Site(n)) => if let (Some(t), Some((u, _))) = (a.active(h), a.top.get(n).cloned()) { a.open_from(t, &u, false); }, _ => {} }); zero }
+        WM_MBUTTONUP => { let (x, y) = xy(lp); post(move |a| match a.hit(h, x, y) { Some(Hit::Tab(t) | Hit::CloseTab(t)) if b(K::MIDDLE_CLOSE) => a.close_tab(t), Some(Hit::Site(n)) => if let (Some(t), Some((u, _))) = (a.active(h), a.top.get(n).cloned()) { a.open_from(t, &u, false); },
+            Some(Hit::Mark(n)) => if let Some(u) = a.bookmarks.list.get(n).map(|b| b.url.clone()) { open_mark(a, h, &u, true) }, _ => {} }); zero }
         WM_RBUTTONUP => { let (x, y) = xy(lp); later(move || context(h, x, y)); zero }
         WM_XBUTTONUP => { let c = if (wp.0 >> 16) & 1 != 0 { Cmd::Back } else { Cmd::Forward }; post(move |a| a.run(c)); LRESULT(1) }
         WM_MOUSEWHEEL => { let (x, y) = to_client(hwnd, lp); let by = (wp.0 >> 16) as i16 as i32; post(move |a| a.wheel(h, x, y, by)); zero }

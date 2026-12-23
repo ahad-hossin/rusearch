@@ -1253,6 +1253,11 @@ impl App {
             _ => { self.open_in_front(&url); }
         }
     }
+    /// The bookmark bar comes with the first bookmark and goes with the last, in every window.
+    pub fn marks_changed(&mut self) {
+        if !self.from_page { for v in self.tabs.values().filter(|t| t.url.starts_with("https://search.invalid/bookmarks")).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"bookmarks\"}") } }
+        for h in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() { self.place(h); self.repaint(h) }
+    }
     fn toggle(&mut self, k: K) { settings::put(k, settings::Val::B(!b(k))); self.save_settings(); self.changed(k) }
 
     pub fn run(&mut self, c: Cmd) {
@@ -1289,6 +1294,7 @@ impl App {
             ToggleColumn => { if let Some(w) = self.win_mut(h) { w.folded = !w.folded; w.peek = false; } self.place(h); self.repaint(h) }
             ToggleTop => { let v = if is(K::TABS_AT, "top") { "left" } else { "top" }; settings::put(K::TABS_AT, settings::Val::S(v.into())); self.save_settings(); self.changed(K::TABS_AT) }
             ToggleBar => self.toggle(K::TOOLBAR),
+            ToggleMarks => self.toggle(K::MARKS),
             OnTop => self.toggle(K::ON_TOP),
             FullScreen => { if let Some(w) = self.win_mut(h) { w.full = !w.full; } win::fullscreen(self, h) }
             Reader => if let Some(v) = t.and_then(|t| self.view(t)) {
@@ -1354,7 +1360,7 @@ impl App {
             Find => { let was = self.find_term.clone(); self.show_panel(Mode::Find, &was, "Find on page", None, false); if !was.is_empty() { self.find_start(was) } }
             FindNext => if self.find_term.is_empty() { self.run(Find) } else { self.find_step(true) },
             FindPrev => self.find_step(false),
-            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| !t.url.is_empty() && !t.url.starts_with(web::ORIGIN)) { let (u, n) = (t.url.clone(), self.label(t)); self.bookmarks.toggle(&u, &n, now()); self.repaint(h) },
+            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| !t.url.is_empty() && !t.url.starts_with(web::ORIGIN)) { let (u, n) = (t.url.clone(), self.label(t)); self.bookmarks.toggle(&u, &n, now()); self.marks_changed() },
             Bookmarks => self.internal("bookmarks"),
             History => self.internal("history"),
             Downloads => self.internal("downloads"),
