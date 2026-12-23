@@ -124,9 +124,12 @@ fn layout(a: &App, w: &Win) -> Layout {
     let pins: Vec<u32> = row.iter().copied().filter(|t| a.tabs[t].pinned).collect();
     let rest: Vec<u32> = row.iter().copied().filter(|t| !a.tabs[t].pinned).collect();
     let btn = (28.0 * z).round().min(bar_h);
-    let nav = [Hit::Run(Cmd::Back), Hit::Run(Cmd::Forward), Hit::Run(Cmd::Reload)];
+    // The first hides the column. Not where there is none, or where it hides by itself.
+    let nav = [Hit::Run(Cmd::ToggleColumn), Hit::Run(Cmd::Back), Hit::Run(Cmd::Forward), Hit::Run(Cmd::Reload)];
+    let nav = &nav[usize::from(l.top || w.popup || w.full || b(K::AUTOHIDE))..];
+    let nav_w = btn * nav.len() as f32;
 
-    let nav_here = bar_on && !hidden && !w.popup && !l.top && !right && !b(K::COMPACT) && px(K::SIDE_W) > btn * 3.0 + 16.0 * z;
+    let nav_here = bar_on && !hidden && !w.popup && !l.top && !right && !b(K::COMPACT) && px(K::SIDE_W) > nav_w + 16.0 * z;
 
     if !w.popup {
         if f <= 0.0 {
@@ -138,7 +141,7 @@ fn layout(a: &App, w: &Win) -> Layout {
             l.cells.push((Hit::Frame, col));
             let mut x = col.l + 6.0 * z;
             let cy = |h: f32| col.t + (bar_h - h) / 2.0;
-            if !bar_on { for n in nav { l.cells.push((n, Rect::at(x, cy(btn), btn, btn))); x += btn } x += 4.0 * z; }
+            if !bar_on { for n in nav.iter().copied() { l.cells.push((n, Rect::at(x, cy(btn), btn, btn))); x += btn } x += 4.0 * z; }
             let foot: Vec<Hit> = if b(K::FOOT) { [Cmd::Downloads, Cmd::Settings].map(Hit::Run).to_vec() } else { vec![] };
             let mut end = col.r - cw * 3.0 - 6.0 * z;
             for f in foot.into_iter().rev() { end -= btn; l.cells.push((f, Rect::at(end, cy(btn), btn, btn))); }
@@ -169,12 +172,12 @@ fn layout(a: &App, w: &Win) -> Layout {
             let mut y = col.t + if caption_here || !l.narrow { bar_h } else { m };
             if !bar_on {
                 let r = Rect::at(col.l + 6.0 * z, col.t + (bar_h - btn) / 2.0, btn, btn);
-                if l.narrow { for (n, x) in nav.into_iter().enumerate() { l.cells.push((x, Rect::at(col.l + (width - btn) / 2.0, col.t + m + n as f32 * btn, btn, btn))); } y = col.t + m * 2.0 + btn * 3.0; }
-                else if width > cw * 3.0 + btn * 3.0 + 8.0 * z { for (n, x) in nav.into_iter().enumerate() { l.cells.push((x, r.offset(n as f32 * btn, 0.0))); } }
+                if l.narrow { for (n, x) in nav.iter().copied().enumerate() { l.cells.push((x, Rect::at(col.l + (width - btn) / 2.0, col.t + m + n as f32 * btn, btn, btn))); } y = col.t + m * 2.0 + nav_w; }
+                else if width > cw * 3.0 + nav_w + 8.0 * z { for (n, x) in nav.iter().copied().enumerate() { l.cells.push((x, r.offset(n as f32 * btn, 0.0))); } }
             }
             if caption_here { caption(&mut l, col) }
             // In the space over the tabs, which would otherwise be empty.
-            else if nav_here { for (n, x) in nav.into_iter().enumerate() { l.cells.push((x, Rect::at(col.l + m + n as f32 * btn, col.t + ((bar_h - btn) / 2.0).round(), btn, btn))) } }
+            else if nav_here { for (n, x) in nav.iter().copied().enumerate() { l.cells.push((x, Rect::at(col.l + m + n as f32 * btn, col.t + ((bar_h - btn) / 2.0).round(), btn, btn))) } }
             let gap = (6.0 * z).round();
             if !pins.is_empty() {
                 let ph = px(K::PIN_H);
@@ -220,9 +223,11 @@ fn layout(a: &App, w: &Win) -> Layout {
     // The room at the card's sides. What is over the card starts and ends where it does.
     let card = b(K::CARD) && !w.popup && !w.full;
     let g = if card { px(K::CARD_GAP) } else if w.popup { 6.0 * z } else { 0.0 };
-    let near = !l.column.is_empty() && !l.top;
-    let left = if near && !right { g * (1.0 - f) } else { g };
-    let side = if near && right { g * (1.0 - f) } else { g };
+    // The strip a hidden column leaves is part of that room, not more of it.
+    let rest = (g - strip).max(0.0);
+    let aside_tabs = !l.top && !w.popup;
+    let left = if aside_tabs && !right { rest * (1.0 - f) } else { g };
+    let side = if aside_tabs && right { rest * (1.0 - f) } else { g };
     if bar_on {
         let bar = Rect { b: page.t + bar_h, ..page };
         l.bar = bar;
@@ -231,7 +236,7 @@ fn layout(a: &App, w: &Win) -> Layout {
         if l.top && !hidden || right && !l.narrow && !hidden { } else { caption(&mut l, bar); end = bar.r - cw * 3.0 - 10.0 * z; }
         let y = bar.t + (bar_h - btn) / 2.0;
         let mut x = bar.l + left;
-        if !nav_here { for n in nav { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn } x += 4.0 * z }
+        if !nav_here { for n in nav.iter().copied() { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn } x += 4.0 * z }
         let ah = (bar_h - 8.0 * z).min(30.0 * z).round();
         let field = Rect { l: x, t: bar.t + ((bar_h - ah) / 2.0).round(), r: end, b: bar.t + ((bar_h - ah) / 2.0).round() + ah };
         // What is left beside it is for moving the window by.
@@ -272,7 +277,7 @@ fn layout(a: &App, w: &Win) -> Layout {
         page.t = row.b;
     }
     if card {
-        page = Rect { l: page.l + left, t: page.t + if l.bar.is_empty() && l.marks.is_empty() && !(l.top && f >= 1.0) { g } else { 0.0 }, r: page.r - side, b: page.b - g };
+        page = Rect { l: page.l + left, t: page.t + if l.bar.is_empty() && l.marks.is_empty() && !(l.top && f >= 1.0) { if l.top { rest } else { g } } else { 0.0 }, r: page.r - side, b: page.b - g };
         l.round = px(K::CARD_R);
     }
     if out {
@@ -486,7 +491,7 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                     Cmd::Reload => (if tab.is_some_and(|t| t.loading > 0) { Icon::Stop } else { Icon::Reload }, tab.is_some_and(|t| !t.url.is_empty())),
                     Cmd::Bookmark => (if tab.is_some_and(|t| a.bookmarks.has(&t.url)) { Icon::BookmarkFilled } else { Icon::Bookmark }, tab.is_some_and(|t| !t.url.is_empty())),
                     Cmd::ShieldSite => (Icon::Shield, b(K::SHIELD) && site.is_some_and(|s| !address::host_in(&s, &settings::l(K::SHIELD_OFF)))),
-                    Cmd::Bookmarks => (Icon::Bookmark, true), Cmd::History => (Icon::History, true), Cmd::Downloads => (Icon::Download, true), _ => (Icon::Settings, true),
+                    Cmd::ToggleColumn => (Icon::Sidebar, true), Cmd::Bookmarks => (Icon::Bookmark, true), Cmd::History => (Icon::History, true), Cmd::Downloads => (Icon::Download, true), _ => (Icon::Settings, true),
                 };
                 // The two in the address show themselves when the pointer is there, or when they have something to say.
                 let inner = matches!(cmd, Cmd::Bookmark | Cmd::ShieldSite);
@@ -527,7 +532,7 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                 let glow = m.glow(*hit);
                 if *hit == Hit::Close { c.fill_a(*r, 0xc42b1c, glow) } else { c.fill_a(*r, p.ink, 0.07 * glow) }
                 let icon = match hit { Hit::Min => Icon::Min, Hit::Close => Icon::Close, _ => if unsafe { IsZoomed(hw(w.id)).as_bool() } { Icon::Restore } else { Icon::Max } };
-                c.icon(icon, r.center(10.0 * z, 10.0 * z), if red { 0xffffff } else { p.ink }, z.max(1.0));
+                c.icon(icon, r.center(16.0 * z, 16.0 * z), if red { 0xffffff } else { p.ink }, z.max(1.0));
             }
             Hit::Marks => {
                 c.round(*r, radius, p.ink, 0.07 * m.glow(*hit));
