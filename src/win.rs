@@ -984,33 +984,12 @@ impl App {
 }
 fn toggle_max(h: isize) { later(move || unsafe { let _ = ShowWindow(hw(h), if IsZoomed(hw(h)).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); }) }
 
-pub(crate) enum Item { Line, Row(String, Box<dyn FnOnce(&mut App)>), Sub(String, Vec<Item>) }
+/// `Dot` is a row with a dot of colour before its name.
+pub(crate) enum Item { Line, Row(String, Box<dyn FnOnce(&mut App)>), Sub(String, Vec<Item>), Dot(u32, String, Box<dyn FnOnce(&mut App)>) }
 pub(crate) fn row(t: &str, f: impl FnOnce(&mut App) + 'static) -> Item { Item::Row(t.to_string(), Box::new(f)) }
 
 /// Shows a menu and runs what was picked: at the pointer, or at a place in the window.
-pub(crate) fn menu(h: isize, items: Vec<Item>, at: Option<(i32, i32)>) {
-    fn fill(m: HMENU, items: Vec<Item>, leaves: &mut Vec<Box<dyn FnOnce(&mut App)>>) {
-        for x in items {
-            let _ = unsafe { match x {
-                Item::Line => AppendMenuW(m, MF_SEPARATOR, 0, None),
-                Item::Row(t, f) => { leaves.push(f); AppendMenuW(m, MF_STRING, leaves.len(), &HSTRING::from(t)) }
-                Item::Sub(t, inner) => { let Ok(sub) = CreatePopupMenu() else { continue }; fill(sub, inner, leaves); AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(t)) }
-            } };
-        }
-    }
-    unsafe {
-        let Ok(m) = CreatePopupMenu() else { return };
-        let mut leaves = vec![];
-        fill(m, items, &mut leaves);
-        let mut p = POINT::default();
-        match at { Some((x, y)) => { p = POINT { x, y }; let _ = ClientToScreen(hw(h), &mut p); } None => { let _ = GetCursorPos(&mut p); } }
-        let _ = SetForegroundWindow(hw(h));
-        let got = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hw(h), None).0 as usize;
-        // Takes the menus inside it along.
-        let _ = DestroyMenu(m);
-        if let Some(f) = got.checked_sub(1).and_then(|n| leaves.into_iter().nth(n)) { app::push(app::Job::App(f)) }
-    }
-}
+pub(crate) fn menu(h: isize, items: Vec<Item>, at: Option<(i32, i32)>) { crate::menu::open(h, items, at) }
 /// A bookmark's or a folder's name, as a menu wants it.
 fn menu_text(t: &str) -> String {
     let mut out: String = t.chars().take(60).map(|c| if c.is_control() { ' ' } else { c }).collect();
@@ -1164,7 +1143,7 @@ fn to_client(h: HWND, l: LPARAM) -> (i32, i32) { let (x, y) = xy(l); let mut p =
 unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let h = hwnd.0 as isize;
     let zero = LRESULT(0);
-    if matches!(m, WM_SIZE | WM_MOVE | WM_DPICHANGED | WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) { crate::card::close() }
+    if matches!(m, WM_SIZE | WM_MOVE | WM_DPICHANGED | WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) { crate::card::close(); crate::menu::close() }
     match m {
         WM_NCCALCSIZE if wp.0 != 0 => {
             let p = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);

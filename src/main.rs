@@ -17,6 +17,7 @@ mod filters;
 mod history;
 mod keys;
 mod memory;
+mod menu;
 mod motion;
 mod net;
 mod omnibox;

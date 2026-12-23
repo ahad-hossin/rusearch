@@ -13,7 +13,9 @@ const PAUSE: Duration = Duration::from_millis(300);
 enum Owed { Whole(Vec<u8>), More(Vec<u8>), Gone }
 
 #[derive(Default)]
-struct Queue { owed: HashMap<String, Owed>, due: Option<Instant>, busy: bool, writing: Vec<String>, rounds: u64 }
+struct Queue { owed: HashMap<String, Owed>, due: Option<Instant>, busy: bool, writing: Vec<String>, rounds: u64,
+    /// There, and not to be opened: what we took to be empty is never saved over them.
+    held: Vec<String> }
 
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 static QUEUE: OnceLock<Mutex<Queue>> = OnceLock::new();
@@ -33,8 +35,9 @@ pub fn init(dir: PathBuf) {
 
 pub fn dir() -> &'static Path { DIR.get().map_or(Path::new("."), |d| d) }
 
-/// A file as it stands, queued changes included. One that isn't there and one that can't be read are both None.
-pub fn read(name: &str) -> Option<Vec<u8>> { look(name).ok().flatten() }
+/// A file as it stands, queued changes included. One that isn't there and one that can't be read are both None,
+/// but `write` leaves the second alone from then on.
+pub fn read(name: &str) -> Option<Vec<u8>> { look(name).unwrap_or_else(|_| { queue().held.push(name.to_string()); None }) }
 /// The same, telling a file that isn't there, which is `Ok(None)`, from one that can't be read: that one must not be written over.
 pub fn look(name: &str) -> io::Result<Option<Vec<u8>>> {
     // Only this file's own changes are worth waiting for.
@@ -61,7 +64,10 @@ pub fn look(name: &str) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub fn write(name: &str, bytes: Vec<u8>) { change(name, |_| Owed::Whole(bytes)) }
+pub fn write(name: &str, bytes: Vec<u8>) {
+    if queue().held.iter().any(|h| h == name) { return; }
+    change(name, |_| Owed::Whole(bytes))
+}
 
 pub fn append(name: &str, bytes: Vec<u8>) {
     change(name, |old| match old {
@@ -196,6 +202,19 @@ pub fn test_init() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written() {
+        test_init();
+        let p = dir().join("held.json");
+        // A folder in its place stands in for a file another program holds.
+        fs::create_dir_all(&p).unwrap();
+        assert!(read("held.json").is_none());
+        fs::remove_dir(&p).unwrap();
+        write("held.json", b"{}".to_vec());
+        write("free.json", b"{}".to_vec());
+        flush();
+        assert!(!p.exists() && dir().join("free.json").exists());
+    }
     #[test]
     fn writes_are_seen_at_once_and_land_in_order() {
         test_init();
