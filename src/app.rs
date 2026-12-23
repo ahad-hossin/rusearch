@@ -582,7 +582,7 @@ impl App {
         // A script address would run as the page in front.
         if url.trim_start().to_ascii_lowercase().starts_with("javascript:") { return; }
         let was = std::mem::replace(&mut tab.url, url.clone());
-        tab.crashed = false;
+        (tab.crashed, tab.upgraded) = (false, None);
         if was != url { tab.scroll = None; }
         tab.loading = 10;
         let h = tab.win;
@@ -795,8 +795,8 @@ impl App {
     // ---- what pages say
 
     pub fn upgraded(&mut self, t: u32, plain: String, up: String) {
-        if let Some(tab) = self.tabs.get_mut(&t) { tab.upgraded = Some(plain); }
         self.go(t, &up);
+        if let Some(tab) = self.tabs.get_mut(&t) { tab.upgraded = Some(plain); }
     }
     pub fn nav_started(&mut self, t: u32, url: String) {
         let Some(tab) = self.tabs.get_mut(&t) else { return };
@@ -820,7 +820,9 @@ impl App {
     pub fn nav_done(&mut self, t: u32, ok: bool, why: COREWEBVIEW2_WEB_ERROR_STATUS) {
         let Some(tab) = self.tabs.get_mut(&t) else { return };
         tab.loading = 0;
-        let retry = tab.upgraded.take().filter(|_| !ok && why != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED);
+        // The http address that https is tried in place of ends as cancelled too, before the
+        // attempt has: what to go back to must outlive that.
+        let retry = if why == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED && !ok { None } else { tab.upgraded.take().filter(|_| !ok) };
         if let Some(plain) = retry {
             if let Some(x) = address::host(&plain) { web::PLAIN.with_borrow_mut(|p| p.insert(x.to_string())); }
             return self.go(t, &plain);

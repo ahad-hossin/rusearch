@@ -58,7 +58,7 @@ fs.mkdirSync(path.join(D, 'lists'));
 fs.writeFileSync(path.join(D, 'lists', crypto.createHash('sha256').update(url).digest('hex').slice(0, 24) + '.txt'), list);
 const theirs = base ? JSON.parse(fs.readFileSync(base)) : {};
 fs.writeFileSync(path.join(D, 'settings.json'), JSON.stringify({ 'dns.with': 'system', ...theirs, 'privacy.https': false, 'shield.on': engine !== 'off', 'shield.engine': engine === 'ublock' ? 'ublock' : 'builtin', 'shield.lists': engine === 'builtin' ? [url] : [],
-  'engine.args': [...theirs['engine.args'] ?? [], `--remote-debugging-port=${PORT}`, `--host-resolver-rules="MAP *.test ${here},MAP *-xq.com ${here}"`, '--disable-features=HttpsUpgrades'] }));
+  'engine.args': [...theirs['engine.args'] ?? [], `--remote-debugging-port=${PORT}`, `--host-resolver-rules="MAP *.test ${here}"`, '--disable-features=HttpsUpgrades'] }));
 const p = D => process.platform === 'win32' ? D : 'Z:' + D.replaceAll('/', '\\');
 const launch = (...a) => wrap ? spawn(wrap, [exe, '--data', p(D), ...a], { stdio: 'ignore' }) : spawn(exe, ['--data', D, ...a], { stdio: 'ignore' });
 const targets = async () => { try { return await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { return []; } };
@@ -111,7 +111,6 @@ if (engine === 'builtin') {
 }
 if (engine === 'ublock') console.log('     uBlock Origin', await wait(async () => (await targets()).some(t => t.url.startsWith('chrome-extension://') && /background/.test(t.url)), 40000) ? 'is running' : 'is NOT running'), await sleep(8000);
 const names = ['recipes', 'gardenhouse', 'mylibrary', 'news-daily', 'bigshop', 'weather', 'travel'], all = [], parsed = [];
-await go('http://recipes-xq.com/plain'); console.log('     a plain .com', await js('document.title'), await js('document.body.innerText.slice(0,300)'));
 const end = Date.now() + 60000;
 for (let i = 0; i < 70 && Date.now() < end; i++) {
   await go(`http://${names[i % 7]}.test/plain?${i}`);

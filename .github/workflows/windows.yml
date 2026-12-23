@@ -75,6 +75,9 @@ jobs:
       - run: node tests/blocker.mjs dist/Rusearch/rusearch.exe ublock
         if: always()
         timeout-minutes: 3
+      - run: node tests/http.mjs dist/Rusearch/rusearch.exe
+        if: always()
+        timeout-minutes: 3
       - run: node tests/blocker.mjs dist/Rusearch/rusearch.exe off
         if: always()
         timeout-minutes: 3

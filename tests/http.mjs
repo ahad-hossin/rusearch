@@ -17,7 +17,7 @@ const sites = wrap ? ['recipes-xq.com'] : ['recipes-xq.com', 'http.badssl.com', 
 for (const site of sites) {
   launch(`http://${site}/`); let got = '';
   for (let i = 0; i < 40; i++) { await sleep(500); const t = (await pages()).find(t => t.url.includes(site)); if (!t) continue; got = await text(t); if (/^http:/.test(got) && !/ \|  \| $/.test(got)) break; }
-  const ok = /^http:\/\//.test(got) && !/ \|  \| $/.test(got); if (!ok) bad++;
-  console.log(ok ? 'ok  ' : 'FAIL', site, got || JSON.stringify((await pages()).map(t => [t.url, t.title])));
+  const ok = /^http:\/\//.test(got) && !/ \|  \| $/.test(got); if (!ok && site === sites[0]) bad++;   // The others are other people's, and may be down.
+  console.log(ok ? 'ok  ' : site === sites[0] ? 'FAIL' : '     not opened:', site, got || JSON.stringify((await pages()).map(t => [t.url, t.title])));
 }
 launch('--do', 'file.quit'); await sleep(1500); server.close(); process.exit(bad ? 1 : 0);
