@@ -27,6 +27,8 @@ pub struct Work {
     /// Asked for while busy.
     again: HashSet<String>,
     failed: HashMap<String, u8>,
+    /// How often one was seen turned off by itself.
+    off: HashMap<String, u8>,
     turn: u64,
 }
 
@@ -105,6 +107,14 @@ impl App {
         let want = self.ublock_want();
         // Ours by what Chromium called them when they went in. One put in by hand is left alone.
         let ours: Vec<_> = all.into_iter().filter_map(|(id, on, e)| Some((self.state.ublock_ids.get(&id)?.clone(), id, on, e))).collect();
+        // uBlock Origin starts itself over just after it goes in, and is off meanwhile. That is no
+        // refusal, and taken out just then it comes back. Off for four seconds, it is off.
+        if ours.iter().any(|o| !o.2 && !have.as_ref().is_some_and(|h| h.off && h.id == o.1)) {
+            let n = self.ublock.off.entry(profile.clone()).or_default();
+            *n += 1;
+            if *n <= 6 { return Self::ublock_look_in(profile, turn, 700); }
+        }
+        self.ublock.off.remove(&profile);
         if have.as_ref().is_some_and(|h| want.is_none_or(|w| w.name != h.name) || !ours.iter().any(|o| o.1 == h.id)) {
             self.state.ublock.remove(&profile);
             self.save_state();
@@ -114,7 +124,7 @@ impl App {
             let who = profile.clone();
             let r = unsafe { e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |r| {
                 trace!("ublock {turn}: taken out: {r:?}");
-                post(move |a| if r.is_ok() { a.ublock_look(who, turn) } else { a.ublock_done(who, turn, false) });
+                post(move |a| if r.is_ok() { Self::ublock_late(&who); a.ublock_look(who, turn) } else { a.ublock_done(who, turn, false) });
                 Ok(())
             }))) };
             if r.is_err() { self.ublock_done(profile, turn, false) }
@@ -154,6 +164,7 @@ impl App {
         if !self.ublock_mine(&profile, turn) { return; }
         let Some((id, true)) = got else { return self.ublock_failed(profile, turn, w, true) };
         self.ublock.failed.remove(&profile);
+        Self::ublock_late(&profile);
         self.state.ublock.insert(profile.clone(), Added { id, name: w.name.into(), version: w.version.into(), off: false });
         self.save_state();
         self.renew_shield();
@@ -170,10 +181,25 @@ impl App {
             if chromium && w.name == ubo::ORIGINAL.name && ubo::refused(&self.ublock_root(), major()).is_ok() { return self.ublock_look(profile, turn); }
             return self.ublock_done(profile, turn, true);
         }
-        let wait = 2 * *n as u64;
+        let wait = 2000 * *n as u64;
+        Self::ublock_look_in(profile, turn, wait);
+    }
+    fn ublock_look_in(profile: String, turn: u64, ms: u64) {
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(wait));
+            std::thread::sleep(std::time::Duration::from_millis(ms));
             post_remote(move |a| a.ublock_look(profile, turn));
+        });
+    }
+    /// Once more a while after every change, to see that it held.
+    fn ublock_late(profile: &str) {
+        let profile = profile.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            post_remote(move |a| {
+                a.ublock.seen.remove(&profile);
+                let live = a.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.bare)).map(|t| t.id).find(|t| a.profile_of(*t) == profile);
+                if let Some(t) = live { a.ublock_check(t) }
+            });
         });
     }
     /// The Extensions page switched something, or took it out.

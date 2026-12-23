@@ -21,10 +21,12 @@ jobs:
       fail-fast: false
       matrix:
         do:
-          - "switch.mjs dist/Rusearch/rusearch.exe 20"
-          - "switch.mjs dist/Rusearch/rusearch.exe 21"
-          - "switch.mjs dist/Rusearch/rusearch.exe 41"
-          - "switch.mjs dist/Rusearch/rusearch.exe 40"
+          - "switch.mjs dist/Rusearch/rusearch.exe 24"
+          - "switch.mjs dist/Rusearch/rusearch.exe 25"
+          - "switch.mjs dist/Rusearch/rusearch.exe 26"
+          - "switch.mjs dist/Rusearch/rusearch.exe 27"
+          - "switch.mjs dist/Rusearch/rusearch.exe 28"
+          - "switch.mjs dist/Rusearch/rusearch.exe 29"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
