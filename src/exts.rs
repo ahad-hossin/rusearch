@@ -114,10 +114,15 @@ impl App {
         let Some(t) = self.active(h).map(|t| self.profile_of(t)).and_then(|p| self.ext_page(&p)) else { return };
         crate::pages::extensions(self, t, Value::Null, &json!({"do": "extensions.remove", "item": id}));
     }
+    /// No other profile has it, as far as is known: one that wasn't looked at since the start may.
+    pub fn ext_only_in(&self, tab: u32, id: &str) -> bool {
+        let own = self.profile_of(tab);
+        self.spaces.iter().filter(|s| s.profile != own).all(|s| self.exts.get(&s.profile).is_some_and(|l| l.iter().all(|e| e.id != id)))
+    }
     /// One was put in, switched or taken out, from a page of this tab's profile.
     pub fn exts_changed(&mut self, tab: u32, gone: Option<&str>) {
         if let Some(id) = gone {
-            self.state.ext_dirs.remove(id);
+            // Where it is stays known: another profile may have it too.
             self.state.ext_hidden.remove(id);
             self.save_state();
             if self.popup.as_ref().is_some_and(|p| p.ext == id) { self.popup_close() }

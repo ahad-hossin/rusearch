@@ -268,8 +268,11 @@ pub(crate) fn extensions(a: &mut App, tab: u32, id: Value, m: &Value) {
             let gone = item.clone();
             e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |r| {
                 // Only what we unpacked; a folder you loaded yourself is yours.
-                if r.is_ok() && gone.len() == 32 && gone.bytes().all(|c| c.is_ascii_lowercase()) { let _ = std::fs::remove_dir_all(store::dir().join("extensions").join(&gone)); }
-                if r.is_ok() { post(move |a| { a.extension_changed(&gone, None); a.exts_changed(tab, Some(&gone)) }) }
+                if r.is_ok() { post(move |a| {
+                    if gone.len() == 32 && gone.bytes().all(|c| c.is_ascii_lowercase()) && a.ext_only_in(tab, &gone) { let _ = std::fs::remove_dir_all(store::dir().join("extensions").join(&gone)); }
+                    a.extension_changed(&gone, None);
+                    a.exts_changed(tab, Some(&gone))
+                }) }
                 reply(tab, b2, r.map(|_| json!({})).map_err(|e| e.message()));
                 Ok(())
             })))

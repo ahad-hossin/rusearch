@@ -26,7 +26,7 @@ for (const permissions of [['tabs'], []]) {
     'icon.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
     'popup.html': `<!doctype html><title>popup</title><body style="margin:0;width:300px;height:120px"><a id=link target=_blank href="${W}/linked">link</a><script type=module src=popup.js></script>`,
     'popup.js': `const me = (await chrome.tabs.getCurrent()).id, ids = t => t.map(x => x.id === me ? 'popup' : x.id), active = { active: true, currentWindow: true };
-      window.got = { promise: ids(await chrome.tabs.query(active)), last: ids(await chrome.tabs.query({ active: true, lastFocusedWindow: true })),
+      window.got = { here: ids(await chrome.tabs.query({ active: true, windowId: chrome.windows.WINDOW_ID_CURRENT })), promise: ids(await chrome.tabs.query(active)), last: ids(await chrome.tabs.query({ active: true, lastFocusedWindow: true })),
         callback: await new Promise(r => chrome.tabs.query(active, t => r(ids(t)))), url: (await chrome.tabs.query(active))[0]?.url, all: (await chrome.tabs.query({})).length,
         none: (await chrome.tabs.query({ ...active, url: 'https://nowhere.example/*' }).catch(e => 'refused')), 
         // Rusearch's own pages ask for things this way, and are answered.
@@ -68,7 +68,7 @@ for (const permissions of [['tabs'], []]) {
   const opener = tabs.find?.(t => t.title === 'Page /under' || t.url === W + '/under')?.id;
   ok('its page is as large as it asks', await wait(async () => await js('popup.html', '[innerWidth, innerHeight].join()') === '300,120'), await js('popup.html', '[innerWidth, innerHeight].join()'));
   ok('the active tab is the page under it, by promise', under === 'visible' && got?.promise?.length === 1 && got.promise[0] !== 'popup' && (!opener || got.promise[0] === opener), [under, got, opener]);
-  ok('and by callback, and in the window last used', String(got?.callback) === String(got?.promise) && String(got?.last) === String(got?.promise), got);
+  ok('and by callback, and in the window last used', String(got?.callback) === String(got?.promise) && String(got?.here) === String(got?.promise) && String(got?.last) === String(got?.promise), got);
   if (permissions.length) ok('with its address', got?.url === W + '/under' && opener, [got, tabs]);
   ok('what else is asked of it still counts', got?.none?.length === 0 && got.all >= 3, got);
   ok('it has no line to the program', got?.talks && got.talks !== 'answered', got);
