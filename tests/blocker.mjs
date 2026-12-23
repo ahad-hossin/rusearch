@@ -58,7 +58,7 @@ fs.mkdirSync(path.join(D, 'lists'));
 fs.writeFileSync(path.join(D, 'lists', crypto.createHash('sha256').update(url).digest('hex').slice(0, 24) + '.txt'), list);
 const theirs = base ? JSON.parse(fs.readFileSync(base)) : {};
 fs.writeFileSync(path.join(D, 'settings.json'), JSON.stringify({ 'dns.with': 'system', ...theirs, 'privacy.https': false, 'shield.on': engine !== 'off', 'shield.engine': engine === 'ublock' ? 'ublock' : 'builtin', 'shield.lists': engine === 'builtin' ? [url] : [],
-  'privacy.https': false, 'engine.args': [...theirs['engine.args'] ?? [], `--remote-debugging-port=${PORT}`, `--host-resolver-rules="MAP *.test ${here},MAP *-xq.com ${here}"`, '--disable-features=HttpsUpgrades'] }));
+  'engine.args': [...theirs['engine.args'] ?? [], `--remote-debugging-port=${PORT}`, `--host-resolver-rules="MAP *.test ${here},MAP *-xq.com ${here}"`, '--disable-features=HttpsUpgrades'] }));
 const p = D => process.platform === 'win32' ? D : 'Z:' + D.replaceAll('/', '\\');
 const launch = (...a) => wrap ? spawn(wrap, [exe, '--data', p(D), ...a], { stdio: 'ignore' }) : spawn(exe, ['--data', D, ...a], { stdio: 'ignore' });
 const targets = async () => { try { return await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { return []; } };
@@ -73,7 +73,7 @@ const ws = new WebSocket(first.webSocketDebuggerUrl); await new Promise(r => { w
 let n = 0; const waiting = new Map(); ws.onmessage = e => { const m = JSON.parse(e.data); waiting.get(m.id)?.(m.result); waiting.delete(m.id); };
 const send = (method, params = {}) => new Promise(r => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); setTimeout(() => r({}), 1500); });
 const js = async expression => (await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result?.value;
-const go = async to => { await send('Page.navigate', { url: to }); await wait(() => js(`document.readyState==='complete'&&location.href.startsWith(${JSON.stringify(to.split('?')[0])})`), 5000) || console.log('FAIL slow to arrive', to, await js('location.href+" "+document.readyState')); };
+const go = async to => { const said = (await send('Page.navigate', { url: to }))?.errorText ?? ''; await wait(() => js(`document.readyState==='complete'&&location.href.startsWith(${JSON.stringify(to.split('?')[0])})`), 5000) || console.log('     did not arrive', to, said, await js('location.href+" "+document.readyState')); };
 const seen = () => js(`JSON.stringify({url:location.search,got,loaded:window.loaded||[],gpt:typeof googletag==='object'&&!!googletag.apiReady,...Object.fromEntries(['.by-site','.card','#keep','#sec','.gone','.excused','.general','.late','[data-loose]'].map(s=>{const e=document.querySelector(s);return [s,e?getComputedStyle(e).display!=='none':'gone']}))})`).then(JSON.parse);
 const chromium = parseInt((await send('Browser.getVersion')).product?.split('/')[1] ?? (await js('navigator.userAgent')).match(/Chrome\/(\d+)/)[1]);
 console.log('     Chromium', chromium);
@@ -111,12 +111,14 @@ if (engine === 'builtin') {
 }
 if (engine === 'ublock') console.log('     uBlock Origin', await wait(async () => (await targets()).some(t => t.url.startsWith('chrome-extension://') && /background/.test(t.url)), 40000) ? 'is running' : 'is NOT running'), await sleep(8000);
 const names = ['recipes', 'gardenhouse', 'mylibrary', 'news-daily', 'bigshop', 'weather', 'travel'], all = [], parsed = [];
+await go('http://recipes-xq.com/plain'); console.log('     a plain .com', await js('document.title'), await js('document.body.innerText.slice(0,300)'));
 const end = Date.now() + 60000;
 for (let i = 0; i < 70 && Date.now() < end; i++) {
-  await go(`http://${names[i % 7]}-xq.com/plain?${i}`);
+  await go(`http://${names[i % 7]}.test/plain?${i}`);
   const [a, b] = JSON.parse(await js(`(()=>{const n=performance.getEntriesByType('navigation')[0];return JSON.stringify([n.loadEventEnd||n.domComplete,n.domInteractive-n.responseStart])})()`));
   all.push(a); parsed.push(b);
 }
+ok('pages that are timed do load', all.length === 70 && await js('document.title') === 'plain', all.length);
 const middle = a => a.sort((x, y) => x - y)[a.length >> 1].toFixed(1);
 console.log(`     ${engine}: a small page loads in ${middle(all)} ms, of which reading it ${middle(parsed)} ms (middle of ${all.length})`);
 launch('--do', 'file.quit'); await sleep(1500); server.close();
