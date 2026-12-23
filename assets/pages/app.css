@@ -131,6 +131,7 @@ input.switch:checked::after { transform: translateX(16px); }
 .checks label { display: flex; align-items: center; gap: 10px; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 24px; margin: 20px 0; }
 dt { color: var(--muted); } dd { margin: 0; overflow-wrap: anywhere; }
+dt.sub { padding-left: 14px; }
 
 /* lists */
 .group { content-visibility: auto; contain-intrinsic-size: auto 600px; }

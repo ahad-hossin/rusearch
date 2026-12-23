@@ -397,9 +397,11 @@ const settingsPage = () => {
     },
     about: () => {
       const a = S.about || {}, list = h('dl');
+      const KIND = { own: 'Rusearch itself', browser: 'Chromium itself', gpu: 'Graphics', renderer: 'Pages and extensions', utility: 'Helpers', other: 'Other' };
       const fill = () => list.replaceChildren(...[
         ['Rusearch', S.version], ['Engine', S.engine], ['Tabs open', a.tabs], ['Pages loaded', a.live], ['Memory in use', a.memoryMB === undefined ? undefined : Math.round(a.memoryMB).toLocaleString() + ' MB'],
-      ].filter(x => x[1] !== undefined).flatMap(([t, v]) => [h('dt', {}, t), h('dd', {}, String(v))]));
+        ...(a.memoryBy || []).map(p => [(KIND[p.kind] || p.kind) + (p.n > 1 ? ' (' + p.n + ')' : ''), p.mb.toLocaleString() + ' MB', 'sub']),
+      ].filter(x => x[1] !== undefined).flatMap(([t, v, c]) => [h('dt', { class: c }, t), h('dd', {}, String(v))]));
       fill();
       return [list, h('div', { class: 'acts' }, button('Make default browser…', () => ask('default.browser'), 'main'),
         button('Refresh', async () => { const s = await ask('settings.get'); if (s) { take(s); draw(); } })),
