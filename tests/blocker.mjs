@@ -40,7 +40,7 @@ page.test#@#.excused
 /[z-a]xx/$script
 `;
 const page = `<!doctype html><title>t</title><script>
-window.cfg={ads:true};window.got={cfg:cfg.ads};setTimeout(function(){/*detector*/got.timer='ran'},10);
+window.cfg={ads:true};window.got={cfg:cfg.ads};onmessage=e=>e.data==='?'&&parent.postMessage(got.cfg,'*');setTimeout(function(){/*detector*/got.timer='ran'},10);
 fetch('/api-ad').then(r=>r.text()).then(t=>got.fetch=t);got.json=JSON.stringify(JSON.parse('{"a":{"ads":[1],"ok":1}}'));
 </script><script>document.title;/*evilMark*/got.evil='ran'</script><script>/*killMe*/got.kill='ran'</script>
 <script src="http://trk.test/a.js"></script><script src="http://trk.test/ok.js"></script><script src="/adthing/x.js"></script><script src="http://swap.test/gpt.js"></script>
@@ -71,16 +71,16 @@ if (!first) { console.log('FAIL no page', await targets()); process.exit(1); }
 console.log('     first page after', Date.now() - t0, 'ms, lists read and rules made');
 const ws = new WebSocket(first.webSocketDebuggerUrl); await new Promise(r => { ws.onopen = r; });
 let n = 0; const waiting = new Map(); ws.onmessage = e => { const m = JSON.parse(e.data); waiting.get(m.id)?.(m.result); waiting.delete(m.id); };
-const send = (method, params = {}) => new Promise(r => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); setTimeout(() => r({}), 10000); });
+const send = (method, params = {}) => new Promise(r => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); setTimeout(() => r({}), 1500); });
 const js = async expression => (await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result?.value;
-const go = async to => { await js(`location.href=${JSON.stringify(to)}`); await wait(() => js(`document.readyState==='complete'&&location.href.startsWith(${JSON.stringify(to.split('?')[0])})`)); };
+const go = async to => { await send('Page.navigate', { url: to }); await wait(() => js(`document.readyState==='complete'&&location.href.startsWith(${JSON.stringify(to.split('?')[0])})`)); };
 const seen = () => js(`JSON.stringify({url:location.search,got,loaded:window.loaded||[],gpt:typeof googletag==='object'&&!!googletag.apiReady,...Object.fromEntries(['.by-site','.card','#keep','#sec','.gone','.excused','.general','.late','[data-loose]'].map(s=>{const e=document.querySelector(s);return [s,e?getComputedStyle(e).display!=='none':'gone']}))})`).then(JSON.parse);
 const chromium = parseInt((await send('Browser.getVersion')).product?.split('/')[1] ?? (await js('navigator.userAgent')).match(/Chrome\/(\d+)/)[1]);
 console.log('     Chromium', chromium);
 
 if (engine === 'builtin') {
-  const extension = chromium >= 119;
-  await sleep(1500); let v = await seen();
+  const extension = chromium >= 119;   // Before it, scripts of ours can come after the page's first.
+  await sleep(1500); let v = await seen(); const first1 = v;
   ok('trackers are blocked, and an exception lets one through', JSON.stringify(v.loaded) === '["trk.test/ok.js"]' || !extension && !v.loaded.some(x => x.startsWith('trk.test/a')), v);
   ok('hides what a list names on a site', v['.by-site'] === false, v);
   ok('hides what a list names everywhere', v['.general'] === false && v['[data-loose]'] === false, v);
@@ -88,11 +88,18 @@ if (engine === 'builtin') {
   ok('and not what the site is excused from', v['.excused'] === true, v);
   ok('finds by text, and by what is inside', v['.card'] === false && v['#keep'] === true && v['#sec'] === false && v['.gone'] === 'gone', v);
   if (extension) {
+    v = first1;
+  ok('scripts are disarmed before the page starts', v.got.cfg === false && !v.got.evil && !v.got.timer && v.got.fetch === '' && v.got.json === '{"a":{"ok":1}}' && !v.got.kill, v);
+  let late = 0; for (let i = 0; i < 30; i++) { await go(`http://${i % 2 ? 'www.page' : 'other'}.test/?${i}`); const c = await js('got.cfg'); if (c !== !(i % 2)) late++; }
+  ok('every time', late === 0, late);
+  await go('http://sub.page.test/'); await sleep(300); v = await seen();
+  ok('an exception on part of a site holds there', v.got.cfg === true && !v.got.evil, v);
+  await go('http://other.test/plain'); await js(`document.body.innerHTML='<iframe src="http://www.page.test/"></iframe>'`); await sleep(1200);
+  const inner = await js(`new Promise(r=>{onmessage=e=>r(e.data);frames[0].postMessage('?','*');setTimeout(()=>r('no answer'),1000)})`);
+  ok('in frames too', inner === false, inner);
+    v = first1;
     ok('a param is dropped from the address', v.url === '?k=2', v);
     ok('a stand-in answers for an ad script', v.gpt === true, v);
-    ok('scripts are disarmed before the page starts', v.got.cfg === false && !v.got.evil && !v.got.timer && v.got.fetch === '' && v.got.json === '{"a":{"ok":1}}' && !v.got.kill, v);
-    await go('http://sub.page.test/'); await sleep(300); v = await seen();
-    ok('an exception on part of a site holds there', v.got.cfg === true && !v.got.evil, v);
   }
   await go('http://other.test/'); await sleep(1000); v = await seen();
   ok('another site is left as it is', v['.by-site'] === true && v.got.evil === 'ran' && v['.excused'] === false, v);
@@ -104,12 +111,13 @@ if (engine === 'builtin') {
 }
 if (engine === 'ublock') console.log('     uBlock Origin', await wait(async () => (await targets()).some(t => t.url.startsWith('chrome-extension://') && /background/.test(t.url)), 40000) ? 'is running' : 'is NOT running'), await sleep(8000);
 const names = ['recipes', 'gardenhouse', 'mylibrary', 'news-daily', 'bigshop', 'weather', 'travel'], all = [], parsed = [];
-for (let i = 0; i < 70; i++) {
+const end = Date.now() + 60000;
+for (let i = 0; i < 70 && Date.now() < end; i++) {
   await go(`http://${names[i % 7]}-xq.com/plain?${i}`);
   const [a, b] = JSON.parse(await js(`(()=>{const n=performance.getEntriesByType('navigation')[0];return JSON.stringify([n.loadEventEnd||n.domComplete,n.domInteractive-n.responseStart])})()`));
   all.push(a); parsed.push(b);
 }
 const middle = a => a.sort((x, y) => x - y)[a.length >> 1].toFixed(1);
-console.log(`     ${engine}: a small page loads in ${middle(all)} ms, of which reading it ${middle(parsed)} ms (middle of 70)`);
+console.log(`     ${engine}: a small page loads in ${middle(all)} ms, of which reading it ${middle(parsed)} ms (middle of ${all.length})`);
 launch('--do', 'file.quit'); await sleep(1500); server.close();
 process.exit(bad ? 1 : 0);

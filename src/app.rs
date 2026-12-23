@@ -437,25 +437,18 @@ impl App {
         let lists = soft.on && (standard || !mine.is_empty());
         // Until the lists are in, the sites known to the program do.
         if !lists { web::BLOCKER.set(Rc::new(shield::Blocker::new(&soft))); }
-        let kept = self.data.join("shield.bin");
         std::thread::spawn(move || {
             let send = move |blocker, changed| post_remote(move |a| a.shield_written(turn, blocker, changed));
             if !lists {
-                let _ = std::fs::remove_file(&kept);
+                let _ = std::fs::remove_file(shield::kept());
                 return send(shield::Blocker::new(&soft), shield::write(&dir, &ext).unwrap_or(false));
             }
             let build = || {
                 let stamp = shield::stamp(&mine, standard, &ext);
-                if shield::written(&dir) { if let Some(b) = shield::Blocker::load(&kept, &stamp, &soft) { return send(b, false); } }
-                let mut made = shield::compile(&mine, standard);
-                let pages = std::mem::take(&mut made.hide);
-                let soft = shield::Config { listed: std::mem::take(&mut made.sites), ..soft.clone() };
-                let blocker = if soft.own { shield::Blocker::with(&soft, pages) } else { shield::Blocker::new(&soft) };
-                let ext = if !ext.on { ext.clone() } else if ext.own { shield::Config { full: Some(std::sync::Arc::new(made)), ..ext.clone() } } else { shield::Config { listed: soft.listed, ..ext.clone() } };
-                let changed = shield::write(&dir, &ext);
-                // Without it the next start does all this again, and nothing worse.
-                if changed.is_ok() { let _ = blocker.save(&kept, &stamp); }
-                send(blocker, changed.unwrap_or(false))
+                if shield::written(&dir) { if let Some(b) = shield::Blocker::load(&shield::kept(), &stamp, &soft) { return send(b, false); } }
+                let job = shield::Job { mine: mine.clone(), standard, soft: soft.clone(), ext: ext.clone(), stamp: stamp.clone() };
+                let changed = job.send().or_else(|_| job.run()).unwrap_or(false);
+                send(shield::Blocker::load(&shield::kept(), &stamp, &soft).unwrap_or_else(|| shield::Blocker::new(&soft)), changed)
             };
             if standard { if let Ok(exe) = std::env::current_exe() { shield::seed(&exe.with_file_name("extensions").join(crate::ubo::ORIGINAL.file)) } }
             let had = shield::any_lists(&mine, standard);

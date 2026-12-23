@@ -146,6 +146,8 @@ fn name_of(data: &std::path::Path) -> HSTRING {
 }
 
 fn main() {
+    let mut a = std::env::args_os().skip(1);
+    if a.next().is_some_and(|a| a == "--read-lists") { std::process::exit(a.next().map_or(1, |d| shield::read_lists(std::path::Path::new(&d)))) }
     let args = args();
     note_failures(args.data.clone());
     let name = name_of(&args.data);

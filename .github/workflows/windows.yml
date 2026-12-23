@@ -80,6 +80,32 @@ jobs:
         if: always()
         timeout-minutes: 3
 
+  # Where the memory goes, by process. Twice each, to tell a difference from chance.
+  anatomy:
+    needs: build
+    if: always()
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        time: [1, 2]
+        set:
+          - '{"shield.on":false}'
+          - '{"shield.engine":"builtin"}'
+          - '{"shield.engine":"builtin","shield.slots":false}'
+          - '{}'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: Rusearch-windows-x64, path: dist }
+      - name: Measure
+        env: { SET: '${{ matrix.set }}' }
+        shell: bash
+        run: node tests/anatomy.mjs dist/Rusearch/rusearch.exe "$SET"
+        timeout-minutes: 5
+
   # What works once may not work every time.
   again:
     needs: build

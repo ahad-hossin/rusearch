@@ -50,7 +50,7 @@ const TRACKING: &[&str] = &[
     "utm_medium_type", "utm_geo", "utm_target", "utm_targetid", "utm_extension", "utm_region", "utm_format", "utm_banner", "utm_subsource", "utm_hash", "utm_section",
 ];
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Config {
     pub on: bool,
     pub slots: bool,
@@ -65,6 +65,7 @@ pub struct Config {
     /// Without expressions, after Chromium turned some down.
     pub plain: bool,
     /// Everything the lists say, where Rusearch's own blocker does the work.
+    #[serde(skip)]
     pub full: Option<Arc<Compiled>>,
 }
 
@@ -255,6 +256,40 @@ pub fn seed(zip: &Path) {
         if done.and_then(|_| fs::rename(&part, &path)).is_err() { let _ = fs::remove_file(&part); }
     }
 }
+
+/// Reading the lists takes a hundred megabytes for a moment, which a program that goes on
+/// running wouldn't give back. So another of ours does it and leaves.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Job { pub mine: Vec<String>, pub standard: bool, pub soft: Config, pub ext: Config, pub stamp: String }
+
+impl Job {
+    /// True if the extension is another one now.
+    pub fn send(&self) -> io::Result<bool> {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const BELOW_NORMAL: u32 = 0x4000;
+        let mut p = Command::new(std::env::current_exe()?).arg("--read-lists").arg(crate::store::dir()).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(BELOW_NORMAL).spawn()?;
+        if let Some(mut i) = p.stdin.take() { i.write_all(&serde_json::to_vec(self)?)?; }
+        match p.wait()?.code() { Some(10) => Ok(false), Some(11) => Ok(true), _ => Err(io::Error::other("the lists couldn't be read")) }
+    }
+    pub fn run(self) -> io::Result<bool> {
+        let mut made = compile(&self.mine, self.standard);
+        let soft = Config { listed: std::mem::take(&mut made.sites), ..self.soft };
+        let blocker = if soft.own { Blocker::with(&soft, std::mem::take(&mut made.hide)) } else { Blocker::new(&soft) };
+        let ext = if !self.ext.on { self.ext } else if self.ext.own { Config { full: Some(Arc::new(made)), ..self.ext } } else { Config { listed: soft.listed, ..self.ext } };
+        let changed = write(&crate::store::dir().join("shield"), &ext)?;
+        blocker.save(&kept(), &self.stamp)?;
+        Ok(changed)
+    }
+}
+/// The other program's side: 10 or 11 for whether anything changed.
+pub fn read_lists(data: &Path) -> i32 {
+    crate::store::init(data.to_path_buf());
+    let job = io::read_to_string(io::stdin()).ok().and_then(|t| serde_json::from_str::<Job>(&t).ok());
+    match job.map(Job::run) { Some(Ok(changed)) => 10 + changed as i32, _ => 1 }
+}
+pub fn kept() -> std::path::PathBuf { crate::store::dir().join("shield.bin") }
 
 pub fn any_lists(mine: &[String], standard: bool) -> bool { wanted(mine, standard).iter().any(|u| list_dir().join(list_name(u)).exists()) }
 /// The extension is there and whole, as `write` left it.
