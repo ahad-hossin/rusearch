@@ -164,6 +164,7 @@ pub struct App {
     /// Counts the times the blocker was asked to be written, so an old answer can't undo a new one.
     shield_turn: u32,
     shield_stale: bool,
+    shield_plain: bool,
     pub previews: Vec<crate::preview::Preview>,
     pub memory: crate::memory::Memory,
     /// The Settings page itself is doing the changing.
@@ -192,7 +193,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, previews: vec![], memory: Default::default(), from_page: false, ublock_seen: HashSet::new(), ublock_failed: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, shield_plain: false, previews: vec![], memory: Default::default(), from_page: false, ublock_seen: HashSet::new(), ublock_failed: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -398,6 +399,14 @@ impl App {
     fn guarded(&mut self, profile: String, on: bool) {
         if on { self.state.shielded.insert(profile.clone()); } else { self.state.shielded.remove(&profile); }
         self.save_state();
+        let own = is(K::BLOCKER, "builtin") && b(K::SHIELD);
+        if !on && own && !self.shield_plain && crate::blocker::major() >= 119 {
+            // One expression Chromium won't have, and it takes none of the rules.
+            self.shield_plain = true;
+            self.shield_ready = false;
+            self.early.extend(self.waiting.remove(&profile).unwrap_or_default());
+            return self.renew_shield();
+        }
         if !on && shield::needed(&shield::Config::from_settings(vec![])) {
             // This Chromium won't take the extension, so the pages are looked after from here.
             let js = shield::script(&shield::Config::from_settings(vec![]));
@@ -418,24 +427,40 @@ impl App {
         self.shield_turn += 1;
         let turn = self.shield_turn;
         let dir = self.shield_dir();
-        let soft = shield::Config::from_settings(vec![]);
+        let mut soft = shield::Config::from_settings(vec![]);
+        soft.plain = self.shield_plain;
         let mut ext = soft.clone();
         ext.on &= !self.ublock_blocks();
-        // Until the lists are in, the sites known to the program do.
-        if soft.listed.is_empty() { web::BLOCKER.set(Rc::new(shield::Blocker::new(&soft))); }
-        let build = move |listed: Vec<String>, soft: shield::Config, ext: shield::Config| {
-            let soft = shield::Config { listed, ..soft };
-            let blocker = shield::Blocker::new(&soft);
-            let ext = if ext.on { shield::Config { listed: soft.listed, ..ext } } else { ext };
-            let changed = shield::write(&dir, &ext).unwrap_or(false);
-            post_remote(move |a| a.shield_written(turn, blocker, changed));
-        };
-        let urls = l(K::SHIELD_LISTS).to_vec();
+        let mine = l(K::SHIELD_LISTS).to_vec();
+        let standard = soft.own && b(K::SHIELD_STANDARD);
         let days = i(K::SHIELD_DAYS) as u32;
-        let lists = soft.on && !urls.is_empty();
+        let lists = soft.on && (standard || !mine.is_empty());
+        // Until the lists are in, the sites known to the program do.
+        if !lists { web::BLOCKER.set(Rc::new(shield::Blocker::new(&soft))); }
+        let kept = self.data.join("shield.bin");
         std::thread::spawn(move || {
-            if !lists { return build(vec![], soft, ext); }
-            shield::refresh(urls, days, move |d| build(d, soft, ext));
+            let send = move |blocker, changed| post_remote(move |a| a.shield_written(turn, blocker, changed));
+            if !lists {
+                let _ = std::fs::remove_file(&kept);
+                return send(shield::Blocker::new(&soft), shield::write(&dir, &ext).unwrap_or(false));
+            }
+            let build = || {
+                let stamp = shield::stamp(&mine, standard, &ext);
+                if shield::written(&dir) { if let Some(b) = shield::Blocker::load(&kept, &stamp, &soft) { return send(b, false); } }
+                let mut made = shield::compile(&mine, standard);
+                let pages = std::mem::take(&mut made.hide);
+                let soft = shield::Config { listed: std::mem::take(&mut made.sites), ..soft.clone() };
+                let blocker = if soft.own { shield::Blocker::with(&soft, pages) } else { shield::Blocker::new(&soft) };
+                let ext = if !ext.on { ext.clone() } else if ext.own { shield::Config { full: Some(std::sync::Arc::new(made)), ..ext.clone() } } else { shield::Config { listed: soft.listed, ..ext.clone() } };
+                let changed = shield::write(&dir, &ext);
+                // Without it the next start does all this again, and nothing worse.
+                if changed.is_ok() { let _ = blocker.save(&kept, &stamp); }
+                send(blocker, changed.unwrap_or(false))
+            };
+            if standard { if let Ok(exe) = std::env::current_exe() { shield::seed(&exe.with_file_name("extensions").join(crate::ubo::ORIGINAL.file)) } }
+            let had = shield::any_lists(&mine, standard);
+            if had { build() }
+            if shield::refresh(&mine, standard, days) || !had { build() }
         });
     }
     fn shield_written(&mut self, turn: u32, blocker: shield::Blocker, changed: bool) {

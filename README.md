@@ -28,7 +28,12 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 
 - **uBlock Origin** is included, unmodified, and on from the start. The original is tried first. Chromium is dropping
   the kind of extension it is, so if your version refuses it, uBlock Origin Lite, by the same author, takes its place.
-  Settings › Privacy says which one is running. A built-in blocker covers the first pages, and anything neither can.
+  Settings › Privacy says which one is running. Rusearch's own blocker covers the first pages.
+- **Rusearch's own blocker** is the other choice, under `Block with`. It reads the filter lists uBlock Origin starts with,
+  turns what concerns requests into rules for Chromium's network stack, and disarms anti-blocker scripts before a page
+  runs. Nothing of it runs in the background. What Chromium's rules can't express, uBlock Origin still does better: looking
+  up the real name behind a disguised tracker, rewriting what a server answers, and a few hundred expressions too large
+  for Chromium. It has no element-by-element log either.
 - **Secure DNS** goes to AdGuard DNS at first, which refuses ads, trackers, malware and phishing before a connection is
   made. For NextDNS, choose it in Settings and enter your configuration ID. Quad9, Cloudflare, Mullvad, any other address, or
   Windows' own DNS can be chosen too. The service you choose can see which sites you look up. On a PC managed by an organisation Chromium ignores this.
@@ -36,7 +41,7 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 
 ## Memory
 
-A page is kept rather than reloaded. A tab left for five minutes is paused: it stops running and stays loaded as it was, while
+A page is kept rather than reloaded. A tab left for two minutes throws away what it no longer uses and is paused: it stops running and stays loaded as it was, while
 Windows takes most of it out of RAM. Going back takes about a tenth of a second longer. When the PC runs out of memory a page is
 unloaded: one at a time, the one longest out of use first, never one with something typed in it, in private, or playing sound.
 Pointing at a tab wakes it before you click.
@@ -54,7 +59,7 @@ Ten test sites, all kept loaded, in Chrome 159 on Linux (private memory, medians
 The price is that scripts
 which allocate a great deal run slower, by about half in one test. Turn `Lean mode` off if a heavy web app feels slow.
 
-`Settings › Memory` has the times, the most pages kept loaded, and Chromium's own limits. The built-in blocker
+`Settings › Memory` has the times, the most pages kept loaded, and Chromium's own limits. Rusearch's own blocker
 uses less memory than uBlock Origin; change `Block with` if that matters more to you.
 
 ## Not carried over from Search

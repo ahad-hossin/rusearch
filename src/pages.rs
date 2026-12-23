@@ -61,8 +61,8 @@ fn notes(a: &App) -> Value {
         let on = a.state.ublock.values().find(|u| !u.off);
         let s = match on {
             Some(u) => format!("Running: {} {}", u.name, u.version),
-            None if !settings::b(K::EXTENSIONS) => "Extensions are off, so the built-in blocker is doing it".into(),
-            None => "uBlock Origin isn't running, so the built-in blocker is doing it".into(),
+            None if !settings::b(K::EXTENSIONS) => "Extensions are off, so Rusearch's own blocker is doing it".into(),
+            None => "uBlock Origin isn't running, so Rusearch's own blocker is doing it".into(),
         };
         m.insert("shield.engine".into(), s.into());
     }

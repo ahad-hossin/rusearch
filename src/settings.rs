@@ -171,7 +171,8 @@ settings! {
 }
 "Memory" / "Tabs you aren't using" {
     SLEEP "memory.sleep" "Rest tabs you aren't using", "They stay loaded and are there at once when you go back. Turn off to leave them running", Bool(true);
-    FREEZE_MIN "memory.freeze" "Pause a hidden tab after", "It stops running and stays in memory just as it was. Tabs playing sound, downloading or allowed to notify you aren't paused. 0 for never", Int(5, 0, 1440, 1, "min");
+    FREEZE_MIN "memory.freeze" "Pause a hidden tab after", "It stops running and stays in memory just as it was. Tabs playing sound, downloading or allowed to notify you aren't paused. 0 for never", Int(2, 0, 1440, 1, "min");
+    TIDY "memory.tidy" "Clean a tab before pausing it", "Its caches and what its scripts no longer use are thrown away. Nothing on the page is lost", Bool(true);
     UNLOAD "memory.when" "Unload tabs", "An unloaded tab loads again when you go back to it", Choice("short", &[("short", "Only when the PC runs out of memory"), ("early", "When memory is getting tight"), ("never", "Never")]);
     EXPECT "memory.expect" "Get a tab ready as you point at it", "Wakes a paused tab, and loads an unloaded one, a moment before you click", Bool(true);
     SLEEP_MIN "memory.unload" "Also unload after", "Whatever memory there is. 0 for never", Int(0, 0, 10080, 5, "min");
@@ -231,11 +232,12 @@ settings! {
 }
 "Privacy" / "Blocking" {
     SHIELD "shield.on" "Block ads and trackers", "", Bool(true);
-    BLOCKER "shield.engine" "Block with", "uBlock Origin blocks the most. The built-in blocker uses almost no memory", Choice("ublock", &[("ublock", "uBlock Origin"), ("builtin", "The built-in blocker"), ("both", "Both")]);
+    BLOCKER "shield.engine" "Block with", "Rusearch's own reads the same filter lists and uses far less memory. uBlock Origin knows a few more tricks", Choice("ublock", &[("ublock", "uBlock Origin"), ("builtin", "Rusearch's own blocker"), ("both", "Both")]);
+    SHIELD_STANDARD "shield.standard" "uBlock Origin's filter lists", "Its own, EasyList, EasyPrivacy and the lists of harmful sites, for Rusearch's own blocker. uBlock Origin brings them itself", Bool(true);
     SHIELD_SLOTS "shield.slots" "Hide the gaps ads leave", "", Bool(true);
     SHIELD_YT "shield.youtube" "Skip video ads on YouTube", "", Bool(true);
     SHIELD_EXTRA "shield.extra" "Also block", "One site a line", List(&[], "ads.example.com");
-    SHIELD_LISTS "shield.lists" "Filter lists", "Addresses of hosts files or Adblock lists, one a line. Their whole-site rules are used", List(&[], "https://example.com/hosts.txt");
+    SHIELD_LISTS "shield.lists" "Filter lists", "Addresses of hosts files or Adblock lists, one a line", List(&[], "https://example.com/hosts.txt");
     SHIELD_DAYS "shield.refresh" "Refresh filter lists every", "", Int(4, 1, 60, 1, "days");
     SHIELD_OFF "shield.paused" "Sites left alone", "Nothing is blocked on these, one a line", List(&[], "example.com");
 }

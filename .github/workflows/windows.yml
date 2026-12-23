@@ -45,6 +45,9 @@ jobs:
           - '{"memory.lite":false}'
           - '{"memory.lite":false,"memory.renderers":0,"memory.perSite":false,"memory.noSpare":false,"memory.noPrerender":false,"memory.sleep":false}'
           - '{"shield.engine":"builtin"}'
+          - '{"shield.engine":"builtin","memory.lite":false}'
+          - '{"shield.engine":"builtin","memory.tidy":false}'
+          - '{"shield.on":false}'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -56,6 +59,26 @@ jobs:
         shell: bash
         run: node tests/memory.mjs dist/Rusearch/rusearch.exe "$SET"
         timeout-minutes: 8
+
+  # What each blocker does, and what it adds to every page.
+  blockers:
+    needs: build
+    if: always()
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: Rusearch-windows-x64, path: dist }
+      - run: node tests/blocker.mjs dist/Rusearch/rusearch.exe builtin
+        timeout-minutes: 3
+      - run: node tests/blocker.mjs dist/Rusearch/rusearch.exe ublock
+        if: always()
+        timeout-minutes: 3
+      - run: node tests/blocker.mjs dist/Rusearch/rusearch.exe off
+        if: always()
+        timeout-minutes: 3
 
   # What works once may not work every time.
   again:

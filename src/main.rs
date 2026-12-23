@@ -9,6 +9,7 @@ mod crx;
 mod dns;
 mod downloads;
 mod draw;
+mod filters;
 mod history;
 mod keys;
 mod memory;

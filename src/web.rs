@@ -30,6 +30,7 @@ pub struct View {
     at: Cell<(RECT, i32)>,
     pub shown: bool,
     pub frozen: bool,
+    pub tidied: bool,
     /// Blocks through our own process: private tabs, or extensions switched off.
     /// This program itself blocks for this page, request by request: no extension does.
     pub soft: bool,
@@ -224,7 +225,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
+        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, tidied: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -339,10 +340,14 @@ impl View {
                 Ok(())
             });
             on!(web, add_HistoryChanged, HistoryChangedEventHandler, move |_, _| { post(move |a| a.touch_bar(tab)); Ok(()) });
-            on!(web, add_NewWindowRequested, NewWindowRequestedEventHandler, move |_, a| {
+            on!(web, add_NewWindowRequested, NewWindowRequestedEventHandler, move |w, a| {
                 let Some(a) = a else { return Ok(()) };
                 if b(K::POPUPS_BLOCK) && !flag(|p| a.IsUserInitiated(p)) { return a.SetHandled(true); }
                 let url = text(|p| a.Uri(p));
+                if let (Some(w), Some(to)) = (w, address::host(&url)) {
+                    let page = text(|p| w.Source(p));
+                    if address::host(&page).is_some_and(|from| BLOCKER.with_borrow(|x| x.popup(to, from))) { return a.SetHandled(true); }
+                }
                 let mut size = None;
                 if let Ok(f) = a.WindowFeatures() {
                     if flag(|p| f.HasSize(p)) {
@@ -402,11 +407,20 @@ impl View {
                 if let Ok(a) = a.cast::<ICoreWebView2PermissionRequestedEventArgs3>() { a.SetSavesInProfile(false)?; }
                 Ok(())
             });
-            on!(web, add_WebMessageReceived, WebMessageReceivedEventHandler, move |_, a| {
+            on!(web, add_WebMessageReceived, WebMessageReceivedEventHandler, move |w, a| {
                 let Some(a) = a else { return Ok(()) };
                 let ours = text(|p| a.Source(p)).starts_with(ORIGIN);
                 let json = text(|p| a.WebMessageAsJson(p));
                 if json.len() > 8 << 20 { return Ok(()); }
+                if !ours && json.starts_with("{\"shield\"") {
+                    let page = text(|p| a.Source(p));
+                    let (Some(w), Some(host)) = (w, address::host(&page)) else { return Ok(()) };
+                    let (say, run) = BLOCKER.with_borrow(|x| x.answer(host, &json));
+                    if let Some(say) = say { w.PostWebMessageAsJson(&h(&say))?; }
+                    // Runs where the page's own rules about scripts don't reach.
+                    if let Some(run) = run { w.ExecuteScript(&h(&run), None::<&ICoreWebView2ExecuteScriptCompletedHandler>)?; }
+                    return Ok(());
+                }
                 if ours { app::later(move || pages::message(tab, &json)); } else { post(move |a| a.picker_said(tab, &json)); }
                 Ok(())
             });
@@ -574,7 +588,14 @@ impl View {
         }));
         self.frozen = unsafe { w.TrySuspend(&done) }.is_ok();
     }
+    /// Drops caches and what scripts have left behind. Nothing the page still uses.
+    pub fn tidy(&mut self) {
+        self.tidied = true;
+        self.slim();
+        self.cdp("HeapProfiler.collectGarbage", "{}", |_, _| {});
+    }
     pub fn thaw(&mut self) {
+        self.tidied = false;
         if std::mem::take(&mut self.frozen) { if let Ok(w) = self.web.cast::<ICoreWebView2_3>() { unsafe { let _ = w.Resume(); } } }
         // Pausing lowers this by itself, and a pause that was refused doesn't put it back.
         self.level(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);

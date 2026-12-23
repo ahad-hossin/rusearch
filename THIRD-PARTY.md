@@ -16,3 +16,11 @@ unmodified zip files their authors released, in `extensions/`. They are not part
 
 Both zips also hold filter lists and libraries under their own licences, included there.
 `tools/fetch-ublock.ps1` and `tools/fetch-ublock.sh` download and verify both files.
+
+## Filter lists
+
+Rusearch's own blocker (`Block with` in Settings) reads filter lists as data: uBlock Origin's own (GPL-3.0), EasyList and
+EasyPrivacy (GPL-3.0 or CC BY-SA 3.0), the URLhaus filter (MIT and CC0) and Peter Lowe's list. The first copy is taken out of
+`ublock.zip`, later ones are fetched from their publishers. None is part of `rusearch.exe`. The code that carries them out, in
+`src/filters.rs` and `assets/shield/`, is Rusearch's own and holds no code of uBlock Origin; the names of the scripts the
+lists call for are uBlock Origin's.
