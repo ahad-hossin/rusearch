@@ -33,7 +33,8 @@ pub static LITE: Choice = Choice {
     sha256: "2d2e82a714af645f79a7701dc145f4a0bbf75f966df007bc3830b123f62b14c7",
 };
 
-const REFUSED: &str = "ublock.refused";
+// Not `ublock.refused`: earlier versions wrote that when it was only bad timing.
+const REFUSED: &str = "ublock.no";
 
 /// Which one to load into this engine. None when it is too old for either.
 pub fn bundled(dest_root: &Path, engine_major: u32) -> Option<&'static Choice> {

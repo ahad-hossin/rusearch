@@ -7,6 +7,7 @@ use crate::app::{extensions_in, post, post_remote, App};
 use crate::settings::{self, b, is, K};
 use crate::{ubo, web};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
@@ -15,6 +16,19 @@ use windows::core::Interface;
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Added { pub id: String, pub name: String, pub version: String, pub off: bool }
+
+/// The work on them, by profile.
+#[derive(Default)]
+pub struct Work {
+    /// Those that are as they should be.
+    seen: HashSet<String>,
+    /// Which piece of work is on, and when it last got anywhere.
+    busy: HashMap<String, (u64, std::time::Instant)>,
+    /// Asked for while busy.
+    again: HashSet<String>,
+    failed: HashMap<String, u8>,
+    turn: u64,
+}
 
 pub fn major() -> u32 { web::version().split('.').next().and_then(|v| v.parse().ok()).unwrap_or(0) }
 
@@ -33,109 +47,129 @@ impl App {
         self.ublock_blocks().then(|| format!("chrome-extension://{}/dashboard.html", a.id))
     }
     pub fn ublock_everywhere(&mut self) {
-        self.ublock_seen.clear();
-        self.ublock_failed.clear();
-        self.ublock_tries.clear();
+        self.ublock.seen.clear();
+        self.ublock.failed.clear();
         for t in self.tabs.values().filter(|t| t.view.is_some()).map(|t| t.id).collect::<Vec<_>>() { self.ublock_check(t) }
     }
     /// Once a session for each profile, and again when the settings change.
+    ///
+    /// Chromium puts extensions in and out in its own time, and the settings can change
+    /// meanwhile. So for a profile there is one step at a time: look at what is there, do the
+    /// one thing that is most wrong, and look again.
     pub fn ublock_check(&mut self, t: u32) {
-        let Some(v) = self.view(t).filter(|v| !v.soft) else { return };
-        let Some(p) = v.profile().and_then(|p| p.cast::<ICoreWebView2Profile7>().ok()) else { return };
-        let name = self.profile_of(t);
-        let want = self.ublock_want();
-        if want.is_none() && !self.state.ublock.contains_key(&name) { return; }
-        if !self.ublock_seen.insert(name.clone()) { return; }
-        let who = name.clone();
+        if self.view(t).is_none_or(|v| v.soft) { return; }
+        let profile = self.profile_of(t);
+        if self.ublock.seen.contains(&profile) { return; }
+        if self.ublock_want().is_none() && !self.state.ublock.contains_key(&profile) && self.state.ublock_ids.is_empty() { return; }
+        // A step whose page was closed may never answer.
+        if self.ublock.busy.get(&profile).is_some_and(|(_, since)| since.elapsed().as_secs() < 30) { self.ublock.again.insert(profile); return; }
+        self.ublock.turn += 1;
+        let turn = self.ublock.turn;
+        self.ublock.busy.insert(profile.clone(), (turn, std::time::Instant::now()));
+        self.ublock_look(profile, turn);
+    }
+    /// Whether this is still the work going on for the profile, which it then has more time for.
+    fn ublock_mine(&mut self, profile: &str, turn: u64) -> bool {
+        self.ublock.busy.get_mut(profile).filter(|b| b.0 == turn).map(|b| b.1 = std::time::Instant::now()).is_some()
+    }
+    fn ublock_profile(&self, profile: &str) -> Option<ICoreWebView2Profile7> {
+        self.tabs.values().filter(|x| self.profile_of(x.id) == profile).filter_map(|x| x.view.as_ref()).filter(|v| !v.soft).find_map(|v| v.profile()?.cast().ok())
+    }
+    fn ublock_done(&mut self, profile: String, turn: u64, right: bool) {
+        if !self.ublock_mine(&profile, turn) { return; }
+        self.ublock.busy.remove(&profile);
+        let again = self.ublock.again.remove(&profile);
+        if right && !again { self.ublock.seen.insert(profile); return; }
+        // For want of a page the next one asks. If not, the settings changed.
+        let live = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.soft)).map(|t| t.id).find(|t| self.profile_of(*t) == profile);
+        if let Some(t) = live.filter(|_| again) { self.ublock_check(t) }
+    }
+    fn ublock_look(&mut self, profile: String, turn: u64) {
+        if !self.ublock_mine(&profile, turn) { return; }
+        let Some(p) = self.ublock_profile(&profile) else { return self.ublock_done(profile, turn, false) };
+        let who = profile.clone();
         let r = unsafe { p.GetBrowserExtensions(&ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |_, list| {
-            let Some(list) = list else { post(move |a| a.ublock_later(who)); return Ok(()) };
-            let all: Vec<_> = extensions_in(&list).into_iter().map(|e| (web::text(|p| e.Id(p)), web::flag(|p| e.IsEnabled(p)), e)).collect();
-            post(move |a| a.ublock_found(t, who, all));
+            let all: Option<Vec<_>> = list.map(|l| extensions_in(&l).into_iter().map(|e| (web::text(|p| e.Id(p)), web::flag(|p| e.IsEnabled(p)), e)).collect());
+            post(move |a| match all { Some(all) => a.ublock_found(who, turn, all), None => a.ublock_done(who, turn, false) });
             Ok(())
         }))) };
-        if r.is_err() { self.ublock_later(name) }
+        if r.is_err() { self.ublock_done(profile, turn, false) }
     }
-    fn ublock_found(&mut self, t: u32, profile: String, all: Vec<(String, bool, ICoreWebView2BrowserExtension)>) {
-        let want = self.ublock_want();
+    fn ublock_found(&mut self, profile: String, turn: u64, all: Vec<(String, bool, ICoreWebView2BrowserExtension)>) {
+        if !self.ublock_mine(&profile, turn) { return; }
         let have = self.state.ublock.get(&profile).cloned();
-        let it = have.as_ref().and_then(|h| all.into_iter().find(|(id, ..)| *id == h.id));
-        if let (Some(h), Some(w), Some((_, on, _))) = (&have, want, &it) {
+        // From before there was a list of these.
+        if let Some(h) = &have { self.state.ublock_ids.entry(h.id.clone()).or_insert_with(|| h.name.clone()); }
+        let want = self.ublock_want();
+        // Ours by what Chromium called them when they went in. One put in by hand is left alone.
+        let ours: Vec<_> = all.into_iter().filter_map(|(id, on, e)| Some((self.state.ublock_ids.get(&id)?.clone(), id, on, e))).collect();
+        if have.as_ref().is_some_and(|h| want.is_none_or(|w| w.name != h.name) || !ours.iter().any(|o| o.1 == h.id)) {
+            self.state.ublock.remove(&profile);
+            self.save_state();
+            self.renew_shield();
+        }
+        if let Some((_, _, _, e)) = ours.iter().find(|o| want.is_none_or(|w| w.name != o.0)) {
+            let who = profile.clone();
+            let r = unsafe { e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |r| {
+                post(move |a| if r.is_ok() { a.ublock_look(who, turn) } else { a.ublock_done(who, turn, false) });
+                Ok(())
+            }))) };
+            if r.is_err() { self.ublock_done(profile, turn, false) }
+            return;
+        }
+        let Some(w) = want else { return self.ublock_done(profile, turn, true) };
+        if let (Some((_, _, on, _)), Some(h)) = (ours.first(), have.filter(|h| h.version == w.version)) {
             // Right as it is, or turned off by hand.
-            if h.name == w.name && h.version == w.version && (*on || h.off) { return; }
+            if *on || h.off { return self.ublock_done(profile, turn, true); }
             // In, but not allowed to run: this Chromium has given up on it.
-            if h.name == w.name && h.version == w.version && w.name == ubo::ORIGINAL.name { let _ = ubo::refused(&self.ublock_root(), major()); }
+            if w.name == ubo::ORIGINAL.name && ubo::refused(&self.ublock_root(), major()).is_ok() { return self.ublock_look(profile, turn); }
         }
         // An update of the same one goes over it, which keeps what was set up in it.
-        let next = self.ublock_want();
-        if let Some((_, _, e)) = it.filter(|_| next.is_none_or(|w| have.as_ref().is_none_or(|h| h.name != w.name))) {
-            unsafe { let _ = e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(())))); }
-        }
-        if have.is_some() && next.is_none_or(|w| have.as_ref().is_some_and(|h| h.name != w.name)) { self.state.ublock.remove(&profile); self.save_state(); self.renew_shield(); }
-        if next.is_some() { self.ublock_add(t, profile) }
-    }
-    /// Something it needs wasn't there: a page, or files another program held. The next page
-    /// asks again, and so does this, a few times.
-    fn ublock_later(&mut self, profile: String) {
-        self.ublock_seen.remove(&profile);
-        let n = self.ublock_tries.entry(profile.clone()).or_default();
-        if *n >= 5 { return; }
-        *n += 1;
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            post_remote(move |a| a.ublock_recheck(&profile));
-        });
-    }
-    fn ublock_recheck(&mut self, profile: &str) {
-        let live = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.soft)).map(|t| t.id).find(|t| self.profile_of(*t) == profile);
-        if let Some(t) = live { self.ublock_check(t) }
-    }
-    fn ublock_add(&mut self, t: u32, profile: String) {
-        let Some(w) = self.ublock_want() else { return };
         let (root, major) = (self.ublock_root(), major());
         std::thread::spawn(move || {
             let dir = ubo::install(&root, major).ok().flatten();
-            post_remote(move |a| match dir { Some(d) => a.ublock_load(t, profile, w, d), None => a.ublock_later(profile) });
+            post_remote(move |a| match dir { Some(d) => a.ublock_load(profile, turn, w, d), None => a.ublock_failed(profile, turn, w, false) });
         });
     }
-    fn ublock_load(&mut self, t: u32, profile: String, w: &'static ubo::Choice, dir: PathBuf) {
-        // The page that asked may have gone meanwhile.
-        let live = self.tabs.values().filter(|x| x.view.as_ref().is_some_and(|v| !v.soft)).map(|x| x.id).find(|x| *x == t || self.profile_of(*x) == profile);
-        let Some(p) = live.and_then(|t| self.view(t)).and_then(|v| v.profile()).and_then(|p| p.cast::<ICoreWebView2Profile7>().ok()) else { return self.ublock_later(profile) };
+    fn ublock_load(&mut self, profile: String, turn: u64, w: &'static ubo::Choice, dir: PathBuf) {
+        if !self.ublock_mine(&profile, turn) { return; }
+        // The settings changed while it was unpacked.
+        if self.ublock_want().is_none_or(|n| n.name != w.name) { return self.ublock_look(profile, turn); }
+        let Some(p) = self.ublock_profile(&profile) else { return self.ublock_done(profile, turn, false) };
         let who = profile.clone();
         let r = unsafe { p.AddBrowserExtension(&web::h(&dir.to_string_lossy()), &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |r, e| {
-            let got = r.ok().and(e).map(|e| (web::text(|p| e.Id(p)), web::flag(|p| e.IsEnabled(p)), e));
-            post(move |a| a.ublock_added(t, who, w, got));
+            let got = r.ok().and(e).map(|e| (web::text(|p| e.Id(p)), web::flag(|p| e.IsEnabled(p))));
+            post(move |a| a.ublock_added(who, turn, w, got));
             Ok(())
         }))) };
-        if r.is_err() { self.ublock_added(t, profile, w, None) }
+        if r.is_err() { self.ublock_failed(profile, turn, w, true) }
     }
-    fn ublock_added(&mut self, t: u32, profile: String, w: &'static ubo::Choice, got: Option<(String, bool, ICoreWebView2BrowserExtension)>) {
-        match got {
-            Some((id, true, _)) => {
-                self.ublock_failed.remove(&profile);
-                self.ublock_tries.remove(&profile);
-                self.state.ublock.insert(profile.clone(), Added { id, name: w.name.into(), version: w.version.into(), off: false });
-                self.save_state();
-                self.renew_shield();
-                // Turned off while it was going in.
-                if self.ublock_want().is_none_or(|n| n.name != w.name) { self.ublock_seen.remove(&profile); self.ublock_recheck(&profile) }
-            }
-            got => {
-                if let Some((_, _, e)) = got { unsafe { let _ = e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(())))); } }
-                // Asked for twice, and the other one went in.
-                if self.state.ublock.get(&profile).is_some_and(|a| a.name == w.name) { return; }
-                // Once may be bad timing, such as another copy going in or out. Only twice is a no.
-                if self.ublock_failed.insert(profile.clone()) {
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs(2));
-                        post_remote(move |a| a.ublock_add(t, profile));
-                    });
-                    return;
-                }
-                self.ublock_failed.remove(&profile);
-                if w.name == ubo::ORIGINAL.name && ubo::refused(&self.ublock_root(), major()).is_ok() && self.ublock_want().is_some_and(|n| n.name != w.name) { self.ublock_add(t, profile) }
-            }
+    fn ublock_added(&mut self, profile: String, turn: u64, w: &'static ubo::Choice, got: Option<(String, bool)>) {
+        // Known as ours whatever became of the work, so that it can be taken out again.
+        if let Some((id, _)) = &got { self.state.ublock_ids.insert(id.clone(), w.name.into()); self.save_state(); }
+        if !self.ublock_mine(&profile, turn) { return; }
+        let Some((id, true)) = got else { return self.ublock_failed(profile, turn, w, true) };
+        self.ublock.failed.remove(&profile);
+        self.state.ublock.insert(profile.clone(), Added { id, name: w.name.into(), version: w.version.into(), off: false });
+        self.save_state();
+        self.renew_shield();
+        if self.ublock_want().is_some_and(|n| n.name == w.name) { self.ublock_done(profile, turn, true) } else { self.ublock_look(profile, turn) }
+    }
+    /// Once or twice may be bad timing, such as a file another program holds. The third time is a no.
+    fn ublock_failed(&mut self, profile: String, turn: u64, w: &'static ubo::Choice, chromium: bool) {
+        if !self.ublock_mine(&profile, turn) { return; }
+        let n = self.ublock.failed.entry(profile.clone()).or_default();
+        *n += 1;
+        if *n >= 3 {
+            self.ublock.failed.remove(&profile);
+            if chromium && w.name == ubo::ORIGINAL.name && ubo::refused(&self.ublock_root(), major()).is_ok() { return self.ublock_look(profile, turn); }
+            return self.ublock_done(profile, turn, true);
         }
+        let wait = 2 * *n as u64;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            post_remote(move |a| a.ublock_look(profile, turn));
+        });
     }
     /// The Extensions page switched something, or took it out.
     pub fn extension_changed(&mut self, id: &str, on: Option<bool>) {

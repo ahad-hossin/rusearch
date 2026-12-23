@@ -1,7 +1,7 @@
 // Turns blocking off and on in a hurry, and sees that what is chosen in the end is what runs.
 // node tests/switch.mjs path/to/rusearch.exe [rounds]
 import http from 'http'; import fs from 'fs'; import os from 'os'; import path from 'path'; import { spawn } from 'child_process';
-const [, , exe, rounds = '12'] = process.argv;
+const [, , exe, rounds = '20'] = process.argv;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const server = http.createServer((q, r) => { r.setHeader('content-type', 'text/html'); r.end('<!doctype html><title>page</title><p>hello'); });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -22,7 +22,9 @@ const ask = m => js(`new Promise(r => { const id = 'e' + Math.random(); const f 
 await sleep(1500);
 const set = (key, value) => ask({ do: 'settings.set', key, value });
 const note = async () => (await ask({ do: 'settings.get' }))?.ok?.notes?.['shield.engine'] ?? '';
-const original = async () => (await all()).some(t => /^chrome-extension:/.test(t.url) && /uBlock/i.test(t.title + t.url) || /background\.html/.test(t.url));
+// What Chromium itself says is running: the original has a background page, Lite a worker.
+const running = async () => { const a = (await all()).map(t => t.url); return (a.some(u => /^chrome-extension:.*\/background\.html/.test(u)) ? 'original ' : '') + (a.some(u => /^chrome-extension:.*\/js\/background\.js/.test(u)) ? 'lite' : ''); };
+const steady = async f => await f() && (await sleep(1500), await f());   // And stays so.
 let bad = 0;
 for (let i = 0; i < +rounds; i++) {
   const steps = [];
@@ -33,7 +35,7 @@ for (let i = 0; i < +rounds; i++) {
   const off = i % 3 === 2;
   await set('shield.engine', off ? 'builtin' : 'ublock'); await set('shield.on', true);
   const t0 = Date.now();
-  const ok = off ? await wait(async () => !await note() && !await original(), 25000) : await wait(async () => (await note()).startsWith('Running: uBlock Origin 1') && await original(), 25000);
+  const ok = off ? await wait(() => steady(async () => !await note() && !await running()), 25000) : await wait(() => steady(async () => (await note()).startsWith('Running: uBlock Origin 1') && await running() === 'original '), 25000);
   if (!ok) bad++;
   console.log(ok ? 'ok  ' : 'FAIL', off ? 'ours alone' : 'uBlock Origin', `after ${Date.now() - t0} ms`, ok ? '' : JSON.stringify([await note(), (await all()).map(t => t.type + ' ' + t.url.slice(0, 80)), steps]));
 }
