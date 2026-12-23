@@ -364,6 +364,7 @@ impl App {
     fn shield_dir(&self) -> PathBuf { self.data.join("shield") }
     /// Puts the blocker into this page's profile before its first load.
     fn guard(&mut self, t: u32) {
+        trace!("tab {t}: ready, rules ready {}", self.shield_ready);
         let profile = self.profile_of(t);
         let want = shield::needed(&shield::Config::from_settings(vec![]));
         if self.state.shielded.contains(&profile) == want { self.load(t); return self.ublock_check(t); }
@@ -397,6 +398,7 @@ impl App {
     }
     /// It was asked to go in, or with `want` false to come out, and that worked or didn't.
     fn guarded(&mut self, profile: String, want: bool, ok: bool) {
+        trace!("our extension: wanted {want}, done {ok}");
         let on = want && ok;
         if on { self.state.shielded.insert(profile.clone()); } else { self.state.shielded.remove(&profile); }
         self.save_state();
@@ -464,6 +466,7 @@ impl App {
         });
     }
     fn shield_written(&mut self, turn: u32, blocker: shield::Blocker, changed: bool) {
+        trace!("rules {turn} of {}, changed {changed}", self.shield_turn);
         if turn != self.shield_turn { self.shield_stale |= changed; return; }
         web::BLOCKER.set(Rc::new(blocker));
         self.shield_ready = true;

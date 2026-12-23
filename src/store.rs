@@ -158,6 +158,15 @@ fn once(path: &Path, job: &Owed) -> io::Result<()> {
 }
 
 /// A file of the running test's own: they run side by side.
+/// With RUSEARCH_TRACE set to a file, notes there what happens and when. For finding faults: it is off otherwise.
+pub fn trace(what: std::fmt::Arguments) {
+    static TO: OnceLock<Option<(Mutex<fs::File>, Instant)>> = OnceLock::new();
+    let to = TO.get_or_init(|| Some((Mutex::new(fs::OpenOptions::new().create(true).append(true).open(std::env::var_os("RUSEARCH_TRACE")?).ok()?), Instant::now())));
+    if let Some((f, start)) = to { if let Ok(mut f) = f.lock() { let _ = writeln!(f, "{:>7} {what}", start.elapsed().as_millis()); } }
+}
+#[macro_export]
+macro_rules! trace { ($($x:tt)*) => { $crate::store::trace(format_args!($($x)*)) } }
+
 #[cfg(test)]
 pub fn test_name(file: &str) -> String { format!("{file}.{:?}", std::thread::current().id()) }
 

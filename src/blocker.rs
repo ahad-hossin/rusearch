@@ -76,6 +76,7 @@ impl App {
         self.tabs.values().filter(|x| self.profile_of(x.id) == profile).filter_map(|x| x.view.as_ref()).filter(|v| !v.soft).find_map(|v| v.profile()?.cast().ok())
     }
     fn ublock_done(&mut self, profile: String, turn: u64, right: bool) {
+        trace!("ublock {turn}: done, right {right}");
         if !self.ublock_mine(&profile, turn) { return; }
         self.ublock.busy.remove(&profile);
         let again = self.ublock.again.remove(&profile);
@@ -96,6 +97,7 @@ impl App {
         if r.is_err() { self.ublock_done(profile, turn, false) }
     }
     fn ublock_found(&mut self, profile: String, turn: u64, all: Vec<(String, bool, ICoreWebView2BrowserExtension)>) {
+        trace!("ublock {turn}: want {:?}, have {:?}, known {:?}, there {:?}", self.ublock_want().map(|w| w.name), self.state.ublock.get(&profile).map(|a| (&a.id, a.off)), self.state.ublock_ids, all.iter().map(|x| (&x.0, x.1)).collect::<Vec<_>>());
         if !self.ublock_mine(&profile, turn) { return; }
         let have = self.state.ublock.get(&profile).cloned();
         // From before there was a list of these.
@@ -111,6 +113,7 @@ impl App {
         if let Some((_, _, _, e)) = ours.iter().find(|o| want.is_none_or(|w| w.name != o.0)) {
             let who = profile.clone();
             let r = unsafe { e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |r| {
+                trace!("ublock {turn}: taken out: {r:?}");
                 post(move |a| if r.is_ok() { a.ublock_look(who, turn) } else { a.ublock_done(who, turn, false) });
                 Ok(())
             }))) };
@@ -138,6 +141,7 @@ impl App {
         let Some(p) = self.ublock_profile(&profile) else { return self.ublock_done(profile, turn, false) };
         let who = profile.clone();
         let r = unsafe { p.AddBrowserExtension(&web::h(&dir.to_string_lossy()), &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |r, e| {
+            trace!("ublock {turn}: {} put in: {r:?}", w.name);
             let got = r.ok().and(e).map(|e| (web::text(|p| e.Id(p)), web::flag(|p| e.IsEnabled(p))));
             post(move |a| a.ublock_added(who, turn, w, got));
             Ok(())
@@ -158,6 +162,7 @@ impl App {
     /// Once or twice may be bad timing, such as a file another program holds. The third time is a no.
     fn ublock_failed(&mut self, profile: String, turn: u64, w: &'static ubo::Choice, chromium: bool) {
         if !self.ublock_mine(&profile, turn) { return; }
+        trace!("ublock {turn}: failed, by Chromium {chromium}");
         let n = self.ublock.failed.entry(profile.clone()).or_default();
         *n += 1;
         if *n >= 3 {

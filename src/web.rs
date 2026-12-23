@@ -129,8 +129,10 @@ pub fn start(data: &std::path::Path) {
         let o: ICoreWebView2EnvironmentOptions = o.into();
         let folder = s(K::RUNTIME);
         let folder = if folder.is_empty() { HSTRING::new() } else { h(&folder) };
+        trace!("asks for Chromium");
         let r = CreateCoreWebView2EnvironmentWithOptions(&folder, &h(&data.to_string_lossy()), &o,
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|r, env| {
+                trace!("has Chromium: {r:?}");
                 STARTING.set(false);
                 match (r, env) {
                     (Ok(()), Some(env)) => {
@@ -182,7 +184,9 @@ pub fn create(tab: u32, parent: HWND, profile: &str, private: bool) {
     let Some(env) = env() else { return };
     let hwnd = host(parent);
     let at = hwnd.0 as isize;
+    trace!("tab {tab}: asks for a page");
     let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, ctl| {
+        trace!("tab {tab}: has a page: {r:?}");
         let failed = r.err().map(|e| e.to_string());
         post(move |a| match ctl {
             Some(ctl) => a.attach(tab, ctl, HWND(at as *mut _)),
@@ -312,6 +316,7 @@ impl View {
                 }
                 let mut id = 0;
                 a.NavigationId(&mut id)?;
+                trace!("tab {tab}: begins to load");
                 post(move |app| app.nav_started(tab, id, url));
                 Ok(())
             });
@@ -322,6 +327,7 @@ impl View {
             on!(web, add_NavigationCompleted, NavigationCompletedEventHandler, move |_, a| {
                 let Some(a) = a else { return Ok(()) };
                 let ok = flag(|p| a.IsSuccess(p));
+                trace!("tab {tab}: loaded {ok}");
                 let mut why = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                 let _ = a.WebErrorStatus(&mut why);
                 let mut id = 0;
