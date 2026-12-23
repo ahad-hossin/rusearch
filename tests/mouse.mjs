@@ -120,8 +120,8 @@ if (!wrap) {
   await run('file.closeTab'); await wait(noPeek); await sleep(600);
   await peek(); await sleep(900); await press(tools[0], tools[1] + 32); ok('its Keep button', await wait(() => tabs().includes('peek')), tabs()); await sleep(600); await shot('kept');
 }
-await press(...AT.downloads); ok('Downloads', await wait(async () => (await pages()).some(p => p.url.includes('invalid/downloads'))));
-await press(...AT.settings); ok('Settings', await wait(async () => (await pages()).some(p => p.url.includes('invalid/settings')))); await sleep(1200); await shot('settings');
+await press(...AT.downloads); ok('Downloads', await wait(async () => (await pages()).some(p => p.url.includes('app/downloads'))));
+await press(...AT.settings); ok('Settings', await wait(async () => (await pages()).some(p => p.url.includes('app/settings')))); await sleep(1200); await shot('settings');
 await press(...AT.max); await sleep(900); const big = await point.size(); ok('Maximise', big[0] > w || big[1] > h, [w, h, big]); await shot('maximised');
 await run('file.quit'); ok('quits', await Promise.race([gone.then(() => true), sleep(12000)]));
 server.close();

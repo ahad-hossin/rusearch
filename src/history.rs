@@ -287,7 +287,7 @@ mod tests {
         h.visit("https://u:p@a.com/#top", "", false, 30);
         h.set_title("https://b.com/x", "Bé");
         h.set_title("https://nowhere.com/", "No");
-        for no in ["about:blank", "search://settings", "https://search.invalid/history", "data:text/html,x", "https://a.com/\nx", "nonsense"] { h.visit(no, "x", true, 40); }
+        for no in ["about:blank", "search://settings", "https://search.invalid/history", "rusearch://app/history", "data:text/html,x", "https://a.com/\nx", "nonsense"] { h.visit(no, "x", true, 40); }
         h.visit("https://app.com/#/inbox", "In", false, 25);
         h.visit("file:///C:/x.html", "", false, 5);
         assert_eq!(h.len(), 4);

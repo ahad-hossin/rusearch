@@ -116,7 +116,7 @@ impl App {
         self.push_downloads();
     }
     pub fn push_downloads(&self) {
-        let open = self.tabs.values().filter(|t| t.url.starts_with("https://search.invalid/downloads")).filter_map(|t| t.view.as_ref()).filter(|v| v.shown);
+        let open = self.tabs.values().filter(|t| web::own(&t.url).is_some_and(|n| n.starts_with("downloads"))).filter_map(|t| t.view.as_ref()).filter(|v| v.shown);
         for v in open { v.send(&serde_json::json!({"push": "downloads", "rows": self.downloads.rows()}).to_string()) }
     }
     pub fn download_do(&mut self, id: u32, what: &str) -> Result<(), String> {

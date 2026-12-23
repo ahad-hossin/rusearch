@@ -4,8 +4,11 @@
 use crate::settings::{self, K};
 use std::path::Path;
 
-/// Where the internal pages are really served from.
+/// Where our own pages were before they had a scheme to themselves.
 pub const INTERNAL_HOST: &str = "search.invalid";
+pub const WAS: &str = "https://search.invalid/";
+/// An address as earlier versions kept it, as it is kept now. Nothing else makes that old address ours.
+pub fn moved(url: &str) -> String { url.strip_prefix(WAS).map_or_else(|| url.to_string(), |n| format!("search://{n}")) }
 
 fn split_scheme(url: &str) -> Option<(&str, &str)> {
     let at = url.find("://")?;

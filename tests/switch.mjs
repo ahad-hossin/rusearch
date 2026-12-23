@@ -14,7 +14,7 @@ const wait = async (f, ms) => { const end = Date.now() + ms; let r; do { r = awa
 launch(`http://127.0.0.1:${server.address().port}/`);
 if (!await wait(async () => (await all()).find(t => t.title === 'page'), 60000)) { console.log('FAIL no page'); process.exit(1); }
 launch('--do', 'yours.settings');
-const t = await wait(async () => (await all()).find(t => t.url.includes('invalid/settings')), 20000);
+const t = await wait(async () => (await all()).find(t => t.url.includes('app/settings')), 20000);
 const w = new WebSocket(t.webSocketDebuggerUrl); await new Promise(r => { w.onopen = r; });
 let n = 0; const back = new Map(); w.onmessage = e => { const m = JSON.parse(e.data); back.get(m.id)?.(m.result?.result?.value); };
 const js = expression => new Promise(r => { back.set(++n, r); w.send(JSON.stringify({ id: n, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } })); setTimeout(r, 5000); });

@@ -284,7 +284,7 @@ impl App {
         else { address::pretty(&t.url) }
     }
     pub fn shown_url(url: &str) -> String {
-        url.strip_prefix(web::ORIGIN).map(|n| format!("search://{n}")).unwrap_or_else(|| url.to_string())
+        web::own(url).map(|n| format!("search://{n}")).unwrap_or_else(|| url.to_string())
     }
     pub fn refresh_top(&mut self) { for o in self.own.values_mut() { o.top = tops(&o.history) } }
 
@@ -496,6 +496,8 @@ impl App {
 
     pub fn engine_up(&mut self) {
         self.failure = None;
+        // Asked for before the engine said where our pages are.
+        for t in self.tabs.values_mut() { t.url = web::real(&t.url) }
         for w in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() { self.wake_panes(w); }
     }
     pub fn engine_failed(&mut self, why: String) {
@@ -844,7 +846,7 @@ impl App {
     fn leave(&mut self, t: u32) {
         if web::RECORDING.get() == t { web::RECORDING.set(0) }
         let Some(v) = self.view(t) else { return };
-        if v.url().starts_with(web::ORIGIN) { return; }
+        if web::own(&v.url()).is_some() { return; }
         v.ask("[Math.round(scrollX),Math.round(scrollY)]", move |a, r| if let (Some(t), Ok(p)) = (a.tabs.get_mut(&t), serde_json::from_str(&r)) { t.scroll = Some(p) });
         v.ask(include_str!("../assets/scripts/typed.js"), move |a, r| if let Some(t) = a.tabs.get_mut(&t) { t.typed = r == "true" });
         v.ask("!!window.Notification&&Notification.permission=='granted'", move |a, r| if let Some(t) = a.tabs.get_mut(&t) { t.alerts = r == "true" });
@@ -866,7 +868,7 @@ impl App {
     pub fn go(&mut self, t: u32, url: &str) {
         // A preview was of the page that goes now.
         if self.preview_parent(t).is_none() { self.drop_previews(t) }
-        let url = url.strip_prefix("search://").map(|n| format!("{}{}", web::ORIGIN, n.trim_end_matches('/'))).unwrap_or_else(|| url.to_string());
+        let url = web::real(url);
         let Some(tab) = self.tabs.get_mut(&t) else { return };
         // A script address would run as the page in front.
         if url.trim_start().to_ascii_lowercase().starts_with("javascript:") { return; }
@@ -950,10 +952,10 @@ impl App {
         self.activate(id);
     }
     fn restore(&mut self, h: isize, k: Kept) -> u32 {
-        let id = self.add(h, &k.url, false, None);
+        let id = self.add(h, &web::real(&address::moved(&k.url)), false, None);
         let known = self.spaces.iter().any(|s| s.id == k.space);
         if let Some(t) = self.tabs.get_mut(&id) {
-            t.title = k.title; t.name = k.name; t.pinned = k.pinned; t.past = k.past; t.seen = k.seen;
+            t.title = k.title; t.name = k.name; t.pinned = k.pinned; t.past = k.past.iter().map(|u| address::moved(u)).collect(); t.seen = k.seen;
             if known { t.space = k.space }
         }
         id
@@ -1097,7 +1099,7 @@ impl App {
         let dark = self.sites.for_url(&url).and_then(|s| s.dark).unwrap_or(b(K::DARKEN));
         if let Some(v) = self.view(t) {
             // JavaScript off everywhere still leaves our own pages working.
-            if !b(K::JS) { unsafe { if let Ok(s) = v.web.Settings() { let _ = s.SetIsScriptEnabled(url.starts_with(web::ORIGIN)); } } }
+            if !b(K::JS) { unsafe { if let Ok(s) = v.web.Settings() { let _ = s.SetIsScriptEnabled(web::own(&url).is_some()); } } }
             v.cdp("Emulation.setAutoDarkModeOverride", if dark { r#"{"enabled":true}"# } else { "{}" }, |_, _| {});
         }
         self.repaint_tab(t);
@@ -1121,7 +1123,7 @@ impl App {
             tab.crashed = false;
             let typed = std::mem::take(&mut tab.by_hand);
             if let Some((x, y)) = tab.scroll.take().filter(|p| *p != (0, 0)) { if let Some(v) = &tab.view { v.script(&format!("scrollTo({x},{y})")) } }
-            if !tab.private && b(K::KEEP_HISTORY) && !tab.url.starts_with(web::ORIGIN) { let (u, n) = (tab.url.clone(), tab.title.clone()); self.own_of_mut(t).history.visit(&u, &n, typed, now()); }
+            if !tab.private && b(K::KEEP_HISTORY) && web::own(&tab.url).is_none() { let (u, n) = (tab.url.clone(), tab.title.clone()); self.own_of_mut(t).history.visit(&u, &n, typed, now()); }
         }
         self.repaint_tab(t);
         self.dirty();
@@ -1148,7 +1150,7 @@ impl App {
     pub fn favicon(&mut self, t: u32, png: Vec<u8>) {
         let Some(tab) = self.tabs.get(&t) else { return };
         let (Some(site), private) = (address::site(&tab.url), tab.private) else { return };
-        if png.is_empty() || tab.url.starts_with(web::ORIGIN) { return; }
+        if png.is_empty() || web::own(&tab.url).is_some() { return; }
         let icon = draw::Bitmap::decode(&png, 32).map(Rc::new);
         if icon.is_none() { return; }
         if !private { store::write(&icon_file(&site), png); }
@@ -1493,7 +1495,7 @@ impl App {
     // ---- commands
 
     pub fn internal(&mut self, name: &str) {
-        let url = format!("{}{name}", web::ORIGIN);
+        let url = format!("{}{name}", web::origin());
         // One of another profile shows that profile's bookmarks, and going to it would leave this one.
         let here = self.front().map(|h| self.key_in(h)).unwrap_or_default();
         if let Some(t) = self.tabs.values().find(|t| t.url.split('#').next() == url.split('#').next() && self.space_key(t.space) == here).map(|t| t.id) {
@@ -1507,7 +1509,7 @@ impl App {
     }
     /// The bookmark bar comes with the first bookmark and goes with the last, in every window.
     pub fn marks_changed(&mut self) {
-        if !self.from_page { for v in self.tabs.values().filter(|t| t.url.starts_with("https://search.invalid/bookmarks")).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"bookmarks\"}") } }
+        if !self.from_page { for v in self.tabs.values().filter(|t| web::own(&t.url).is_some_and(|n| n.starts_with("bookmarks"))).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"bookmarks\"}") } }
         for h in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() { self.place(h); self.repaint(h) }
     }
     fn toggle(&mut self, k: K) { settings::put(k, settings::Val::B(!b(k))); self.save_settings(); self.changed(k) }
@@ -1612,7 +1614,7 @@ impl App {
             Find => { let was = self.find_term.clone(); self.show_panel(Mode::Find, &was, "Find on page", None, false); if !was.is_empty() { self.find_start(was) } }
             FindNext => if self.find_term.is_empty() { self.run(Find) } else { self.find_step(true) },
             FindPrev => self.find_step(false),
-            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| (address::is_http(&t.url) || t.url.starts_with("file:")) && !t.url.starts_with(web::ORIGIN)) { let (u, n) = (t.url.clone(), self.label(t)); self.own_in_mut(h).bookmarks.toggle(&u, &n, now()); self.marks_changed() },
+            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| (address::is_http(&t.url) || t.url.starts_with("file:")) && web::own(&t.url).is_none()) { let (u, n) = (t.url.clone(), self.label(t)); self.own_in_mut(h).bookmarks.toggle(&u, &n, now()); self.marks_changed() },
             Bookmarks => self.internal("bookmarks"),
             History => self.internal("history"),
             Downloads => self.internal("downloads"),
@@ -1660,7 +1662,7 @@ impl App {
     /// Applies a setting that has just changed.
     pub fn changed(&mut self, k: K) {
         // An open Settings page shows what was changed by a key or a menu.
-        if !self.from_page { for v in self.tabs.values().filter(|t| t.url.starts_with("https://search.invalid/settings")).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"settings\"}") } }
+        if !self.from_page { for v in self.tabs.values().filter(|t| web::own(&t.url).is_some_and(|n| n.starts_with("settings"))).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"settings\"}") } }
         let key = settings::def(k).key;
         if settings::def(k).restart || (settings::def(k).page == "Memory" && settings::def(k).group == "Chromium" && k != K::LOW_MEM) { self.needs_restart = true; }
         if key.starts_with("shield.") {
@@ -1751,7 +1753,7 @@ impl App {
             match self.active(h).filter(|t| self.tabs.contains_key(t)) {
                 Some(t) if urls.is_empty() => self.activate(t),
                 Some(_) => {}
-                None if home.is_some() && urls.is_empty() => { let t = self.add(h, &home.unwrap(), false, None); self.activate(t) }
+                None if home.is_some() && urls.is_empty() => { let t = self.add(h, &web::real(&home.unwrap()), false, None); self.activate(t) }
                 None if urls.is_empty() => self.new_tab(h, false),
                 None => {}
             }

@@ -49,6 +49,7 @@ impl Bookmarks {
     pub fn load(profile: &str) -> Bookmarks {
         let mut b = Bookmarks { list: vec![], file: profiles::file("bookmarks", "json", profile).unwrap_or_default() };
         if !b.file.is_empty() { match read_or_keep(&b.file()) { Some(l) => b.list = l, None => b.file.clear() } }
+        for m in &mut b.list { m.url = address::moved(&m.url) }
         b
     }
     #[cfg(not(test))]
@@ -360,6 +361,14 @@ mod tests {
         std::fs::create_dir_all(store::dir().join(&held)).unwrap();
         assert_eq!(read_or_keep(&held), None);
         assert_eq!(read_or_keep(&(held + ".none")), Some(vec![]));
+    }
+    #[test]
+    fn our_pages_kept_at_the_old_address_are_read_as_ours() {
+        store::test_init();
+        let mut a = Bookmarks::load("P7");
+        a.list = vec![Bookmark { url: "https://search.invalid/history".into(), ..Default::default() }, Bookmark { url: "https://a.com/https://search.invalid/x".into(), ..Default::default() }];
+        a.save();
+        assert_eq!(Bookmarks::load("P7").list.iter().map(|b| &*b.url).collect::<Vec<_>>(), ["search://history", "https://a.com/https://search.invalid/x"]);
     }
     #[test]
     fn profiles_stay_apart() {

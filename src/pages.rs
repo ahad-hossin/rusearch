@@ -24,7 +24,7 @@ type Answer = Result<Value, String>;
 
 fn reply(tab: u32, id: Value, r: Answer) {
     let m = match r { Ok(v) => json!({"id": id, "ok": v}), Err(e) => json!({"id": id, "error": e}) };
-    post(move |a| if let Some(v) = a.view(tab) { if v.url().starts_with(web::ORIGIN) { v.send(&m.to_string()) } });
+    post(move |a| if let Some(v) = a.view(tab) { if web::own(&v.url()).is_some() { v.send(&m.to_string()) } });
 }
 fn t<'a>(m: &'a Value, k: &str) -> &'a str { m[k].as_str().unwrap_or("") }
 /// Turns the settings file's text into settings and keys. Nothing changes if it can't be read.

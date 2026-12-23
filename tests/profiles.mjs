@@ -77,16 +77,16 @@ await tell(W + 'two');
 ok('the next profile shows its own tab', await page('/two') && await wait(async () => await seen('/two') === 'visible') && await wait(async () => await seen('/one') === 'hidden'));
 ok('it is not signed in', await js('/two', 'document.cookie') === '', await js('/two', 'document.cookie'));
 await run('yours.history');
-ok('its history page opens', await page('invalid/history'));
+ok('its history page opens', await page('app/history'));
 await sleep(500);
-let r = await marks('invalid/history');
+let r = await marks('app/history');
 ok('it has no bookmarks', Array.isArray(r) && !r.length, r);
-r = await wait(async () => { const v = await visits('invalid/history'); return Array.isArray(v) && v.includes(W + 'two') && v; });
-ok('and only its own history', r && !r.includes(W + 'one') && !r.includes('https://old.example/'), r || await visits('invalid/history'));
-r = await ask('invalid/history', { do: 'bookmarks.save', old: null, url: W + 'work', title: 'Work', folder: '' });
+r = await wait(async () => { const v = await visits('app/history'); return Array.isArray(v) && v.includes(W + 'two') && v; });
+ok('and only its own history', r && !r.includes(W + 'one') && !r.includes('https://old.example/'), r || await visits('app/history'));
+r = await ask('app/history', { do: 'bookmarks.save', old: null, url: W + 'work', title: 'Work', folder: '' });
 ok('a bookmark made there goes in a file of its own', r.ok && await wait(() => json('bookmarks.P2.json')?.some(b => b.url === W + 'work')) && json('bookmarks.json').length === 2, [r, read('bookmarks.P2.json'), read('bookmarks.json')]);
 ok('and so do its visits', await wait(() => read('history.P2.log').includes(W + 'two')) && !read('history.P2.log').includes(W + 'one') && !read('history.log').includes(W + 'two'), [read('history.P2.log'), read('history.log')]);
-r = await ask('invalid/history', { do: 'clear', what: ['cache'], since: 'hour' });
+r = await ask('app/history', { do: 'clear', what: ['cache'], since: 'hour' });
 ok('its cache can be cleared, as the profile Chromium says it is', 'ok' in r, r);
 ok('Chromium keeps it in a folder of that name', fs.existsSync(at('EBWebView', 'WV2Profile_p2')), fs.readdirSync(at('EBWebView')));
 
@@ -94,14 +94,14 @@ await run('spaces.previous');
 ok('back in the first profile its tab is in front', await wait(async () => await seen('/one') === 'visible'));
 ok('still signed in', await js('/one', 'document.cookie') === 'who=first', await js('/one', 'document.cookie'));
 await run('yours.bookmarks');
-ok('Bookmarks opens here, not in the other profile', await page('invalid/bookmarks') && await wait(async () => await seen('invalid/bookmarks') === 'visible') && await seen('invalid/history') === 'hidden');
+ok('Bookmarks opens here, not in the other profile', await page('app/bookmarks') && await wait(async () => await seen('app/bookmarks') === 'visible') && await seen('app/history') === 'hidden');
 await sleep(500);
-r = await marks('invalid/bookmarks');
+r = await marks('app/bookmarks');
 ok('with the first profile\'s bookmarks', Array.isArray(r) && r.length === 2 && r.includes(W + 'one') && !r.includes(W + 'work'), r);
-r = await visits('invalid/bookmarks');
+r = await visits('app/bookmarks');
 ok('and its history', Array.isArray(r) && r.includes(W + 'one') && r.includes('https://old.example/') && !r.includes(W + 'two'), r);
 
-r = await ask('invalid/bookmarks', { do: 'clear', what: ['cache'], since: 'hour' });
+r = await ask('app/bookmarks', { do: 'clear', what: ['cache'], since: 'hour' });
 ok('the first profile\'s cache can be cleared too', 'ok' in r, r);
 ok('which leaves the other signed-in profile alone', await js('/one', 'document.cookie') === 'who=first');
 
@@ -109,12 +109,12 @@ await tell(W + 'nine'); await page('/nine');
 await run('file.closeTab');
 await wait(async () => !(await pages()).some(t => t.url.includes('/nine')));
 await run('spaces.next');
-await wait(async () => await seen('invalid/history') === 'visible');
+await wait(async () => await seen('app/history') === 'visible');
 await run('file.reopen');
 await sleep(1000);
-ok('a tab closed in one profile doesn\'t come back in another', !(await pages()).some(t => t.url.includes('/nine')) && await seen('invalid/history') === 'visible', (await pages()).map(t => t.url));
+ok('a tab closed in one profile doesn\'t come back in another', !(await pages()).some(t => t.url.includes('/nine')) && await seen('app/history') === 'visible', (await pages()).map(t => t.url));
 await run('spaces.previous');
-await wait(async () => await seen('invalid/bookmarks') === 'visible');
+await wait(async () => await seen('app/bookmarks') === 'visible');
 await run('file.reopen');
 ok('but does in its own', await page('/nine') && await wait(async () => await seen('/nine') === 'visible'), (await pages()).map(t => t.url));
 
@@ -125,7 +125,7 @@ ok('a name that is no name was replaced, and nothing written outside', /^P\d+$/.
 ok('an older session got no fields it didn\'t have', spaces().every(s => !('colour' in s) && !('picture' in s)), spaces());
 
 await run('spaces.next');
-await wait(async () => await seen('invalid/history') === 'visible');
+await wait(async () => await seen('app/history') === 'visible');
 await run('spaces.delete');
 ok('removing asks first', await answer(first.pid, CANCEL));
 await sleep(700);
@@ -133,9 +133,9 @@ ok('and saying no keeps everything', spaces().length === 4 && fs.existsSync(at('
 await run('spaces.delete');
 ok('saying yes removes the profile', await answer(first.pid, OK) && await wait(() => spaces().length === 3 && !spaces().some(s => s.id === 2)), spaces());
 ok('with its bookmarks and history', await wait(() => !fs.existsSync(at('bookmarks.P2.json')) && !fs.existsSync(at('history.P2.log'))), fs.readdirSync(D));
-ok('and its tabs', await wait(async () => !(await pages()).some(t => t.url.includes('/two') || t.url.includes('invalid/history'))), (await pages()).map(t => t.url));
+ok('and its tabs', await wait(async () => !(await pages()).some(t => t.url.includes('/two') || t.url.includes('app/history'))), (await pages()).map(t => t.url));
 ok('the first profile keeps its own', json('bookmarks.json')?.length === 2 && read('history.log').includes(W + 'one') && read('history.log').includes('https://old.example/') && fs.existsSync(at('EBWebView', 'Default')), [read('bookmarks.json'), read('history.log')]);
-ok('and is what the window shows', await wait(async () => await seen('/one') === 'visible' || await seen('/nine') === 'visible' || await seen('invalid/bookmarks') === 'visible'));
+ok('and is what the window shows', await wait(async () => await seen('/one') === 'visible' || await seen('/nine') === 'visible' || await seen('app/bookmarks') === 'visible'));
 ok('the profile from before got its copy once, and nothing since', json('bookmarks.Space4.json')?.length === 1 && !read('history.Space4.log').includes(W + 'one'), read('bookmarks.Space4.json'));
 
 await sleep(2200);

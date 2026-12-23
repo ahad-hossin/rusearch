@@ -364,6 +364,8 @@ pub fn to_value(v: &Val) -> Value {
 pub fn load(map: &Map<String, Value>) -> Vec<String> {
     let mut bad = vec![];
     for (key, v) in map {
+        // What earlier versions kept for search://name.
+        let v = &v.as_str().map_or_else(|| v.clone(), |s| json!(crate::address::moved(s)));
         match find(key) {
             Some(k) => if let Err(e) = set(k, v) { bad.push(e) },
             None => bad.push(format!("{key}: no such setting")),
@@ -411,6 +413,13 @@ mod tests {
             assert!(!d.title.is_empty());
         }
     }
+    #[test]
+    fn our_pages_kept_at_the_old_address_are_read_as_ours() {
+        let m = json!({"start.home": "https://search.invalid/bookmarks", "engine.args": ["https://search.invalid/x"]});
+        assert!(load(m.as_object().unwrap()).is_empty());
+        assert_eq!((&*s(K::HOMEPAGE), &l(K::ARGS)[0][..]), ("search://bookmarks", "https://search.invalid/x"));
+    }
+
     #[test]
     fn dump_holds_only_changes_and_loads_back() {
         assert!(dump().is_empty());
