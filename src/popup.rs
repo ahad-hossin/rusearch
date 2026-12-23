@@ -49,6 +49,7 @@ impl App {
         if self.popup_gone.take().is_some_and(|(id, at)| id == ext && at.elapsed().as_millis() < 300) { return; }
         self.popup_close();
         self.close_panel();
+        crate::menu::close();
         let Some(wnd) = make(owner) else { return };
         trace!("popup: {url}");
         let z = win::dpi(owner) as f64 / 96.0;

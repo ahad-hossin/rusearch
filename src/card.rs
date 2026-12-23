@@ -124,6 +124,7 @@ pub fn toggle(a: &mut App, h: isize) {
     let Some(n) = others.iter().position(|f| f.id == space) else { return };
     let me = others.remove(n);
     close();
+    crate::menu::close();
     let Some(hwnd) = make(h) else { return };
     let card = Card { owner: h, hwnd, me, others, hot: None, down: None, scroll: 0.0, tracking: false };
     let z = card.z();
@@ -174,7 +175,7 @@ fn shown(a: &App) { for w in &a.wins { win::invalidate(w.id) } }
 /// What can be done to a profile. Dialogs wait until the app is free.
 fn actions(a: &App, h: isize, id: u32) -> Vec<Item> {
     let Some(s) = a.spaces.iter().find(|s| s.id == id) else { return vec![] };
-    let mut colours: Vec<Item> = COLOURS.iter().map(|(n, c)| row(n, move |a| { a.set_space_colour(id, c); shown(a) })).collect();
+    let mut colours: Vec<Item> = COLOURS.iter().map(|(n, c)| Item::Dot(crate::settings::parse_color(c).unwrap_or(0), n.to_string(), Box::new(move |a: &mut App| { a.set_space_colour(id, c); shown(a) }))).collect();
     colours.extend([Item::Line, row("Automatic", move |a| { a.set_space_colour(id, ""); shown(a) })]);
     let mut v = vec![row("Rename…", move |a| a.rename_space(id)), Item::Sub("Colour".into(), colours),
         row("Picture…", move |_| later(move || if let Some(p) = win::pick(h, false, Some(("Pictures", "*.png;*.jpg;*.jpeg;*.bmp;*.gif"))) { post(move |a| { a.set_space_picture(id, Some(Path::new(&p))); shown(a) }) })),
