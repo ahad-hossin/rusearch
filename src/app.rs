@@ -622,6 +622,8 @@ impl App {
     }
 
     pub fn go(&mut self, t: u32, url: &str) {
+        // A preview was of the page that goes now.
+        if self.preview_parent(t).is_none() { self.drop_previews(t) }
         let url = url.strip_prefix("search://").map(|n| format!("{}{}", web::ORIGIN, n.trim_end_matches('/'))).unwrap_or_else(|| url.to_string());
         let Some(tab) = self.tabs.get_mut(&t) else { return };
         // A script address would run as the page in front.
@@ -1360,7 +1362,7 @@ impl App {
             Find => { let was = self.find_term.clone(); self.show_panel(Mode::Find, &was, "Find on page", None, false); if !was.is_empty() { self.find_start(was) } }
             FindNext => if self.find_term.is_empty() { self.run(Find) } else { self.find_step(true) },
             FindPrev => self.find_step(false),
-            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| !t.url.is_empty() && !t.url.starts_with(web::ORIGIN)) { let (u, n) = (t.url.clone(), self.label(t)); self.bookmarks.toggle(&u, &n, now()); self.marks_changed() },
+            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| (address::is_http(&t.url) || t.url.starts_with("file:")) && !t.url.starts_with(web::ORIGIN)) { let (u, n) = (t.url.clone(), self.label(t)); self.bookmarks.toggle(&u, &n, now()); self.marks_changed() },
             Bookmarks => self.internal("bookmarks"),
             History => self.internal("history"),
             Downloads => self.internal("downloads"),

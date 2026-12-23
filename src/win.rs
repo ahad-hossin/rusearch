@@ -173,7 +173,7 @@ fn layout(a: &App, w: &Win) -> Layout {
             if !bar_on {
                 let r = Rect::at(col.l + 6.0 * z, col.t + (bar_h - btn) / 2.0, btn, btn);
                 if l.narrow { for (n, x) in nav.iter().copied().enumerate() { l.cells.push((x, Rect::at(col.l + (width - btn) / 2.0, col.t + m + n as f32 * btn, btn, btn))); } y = col.t + m * 2.0 + nav_w; }
-                else if width > cw * 3.0 + nav_w + 8.0 * z { for (n, x) in nav.iter().copied().enumerate() { l.cells.push((x, r.offset(n as f32 * btn, 0.0))); } }
+                else if width > cw * 3.0 + btn * 3.0 + 8.0 * z { for (n, x) in nav.iter().copied().skip(if width > cw * 3.0 + nav_w + 8.0 * z { 0 } else { nav.len() - 3 }).enumerate() { l.cells.push((x, r.offset(n as f32 * btn, 0.0))); } }
             }
             if caption_here { caption(&mut l, col) }
             // In the space over the tabs, which would otherwise be empty.
@@ -242,9 +242,9 @@ fn layout(a: &App, w: &Win) -> Layout {
         // What is left beside it is for moving the window by.
         let field = if b(K::ADDRESS_MID) {
             let wide = field.w().min(620.0 * z);
-            let mid = ((bar.l + bar.r - wide) / 2.0).clamp(field.l, field.r - wide).round();
+            let mid = ((bar.l + bar.r - wide) / 2.0).min(field.r - wide).max(field.l).round();
             Rect { l: mid, r: mid + wide, ..field }
-        } else { Rect { r: (field.r - 48.0 * z).max(field.l), ..field } };
+        } else { Rect { r: field.r - (48.0 * z).min((field.w() - 120.0 * z).max(0.0)), ..field } };
         l.cells.push((Hit::Address, field));
         let small = ah - 4.0 * z;
         if !w.popup && field.w() > small * 5.0 { for (n, c) in [Cmd::Bookmark, Cmd::ShieldSite].into_iter().enumerate() { l.cells.push((Hit::Run(c), Rect::at(field.r - 2.0 * z - small * (n + 1) as f32, field.t + 2.0 * z, small, small))); } }
@@ -517,7 +517,8 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                 let side = 14.0 * z;
                 if !b(K::ADDRESS_MID) || is(K::ADDRESS_SHOWS, "full") || room.w() < 80.0 * z {
                     if !quiet { c.icon(icon, Rect::at(r.l + 9.0 * z, r.t + (r.h() - side) / 2.0, side, side), col, 1.2 * z) }
-                    c.text(&text, Rect { l: r.l + if quiet { 11.0 } else { 29.0 } * z, r: r.r - 10.0 * z, ..*r }, &style);
+                    let end = l.cells.iter().filter(|(h, _)| matches!(h, Hit::Run(Cmd::Bookmark | Cmd::ShieldSite))).map(|(_, x)| x.l - 4.0 * z).fold(r.r - 10.0 * z, f32::min);
+                    c.text(&text, Rect { l: r.l + if quiet { 11.0 } else { 29.0 } * z, r: end, ..*r }, &style);
                 } else {
                     let wide = draw::measure(&text, &style).min(room.w() - if quiet { 0.0 } else { side + 6.0 * z });
                     let all = wide + if quiet { 0.0 } else { side + 6.0 * z };
@@ -983,9 +984,9 @@ fn menu_text(t: &str) -> String {
     if t.chars().nth(60).is_some() { out.push('…') }
     out.replace('&', "&&")
 }
-/// Opens a bookmark as the bookmarks page does: web addresses and files, nothing else.
+/// Opens a bookmark as the bookmarks page does: web addresses, files and our own pages, nothing else.
 fn open_mark(a: &mut App, h: isize, url: &str, behind: bool) {
-    if !address::is_http(url) && !url.starts_with("file:") { return; }
+    let url = &match url.strip_prefix("search://") { Some(n) => format!("{}{n}", web::ORIGIN), None if address::is_http(url) || url.starts_with("file:") => url.to_string(), None => return };
     match a.active(h) {
         Some(t) if behind => { a.open_from(t, url, false); }
         Some(t) => { a.close_panel(); a.go(t, url) }
