@@ -111,7 +111,8 @@ pub struct Tab {
     pub past: Vec<String>,
     pub typed: bool,
     by_hand: bool,
-    upgraded: Option<String>,
+    /// The http address https is being tried in place of, and which load that is.
+    upgraded: Option<(String, u64)>,
     picking: bool,
     pub newwin: Option<NewWindow>,
     crashed: bool,
@@ -796,14 +797,14 @@ impl App {
 
     pub fn upgraded(&mut self, t: u32, plain: String, up: String) {
         self.go(t, &up);
-        if let Some(tab) = self.tabs.get_mut(&t) { tab.upgraded = Some(plain); }
+        if let Some(tab) = self.tabs.get_mut(&t) { tab.upgraded = Some((plain, 0)); }
     }
-    pub fn nav_started(&mut self, t: u32, url: String) {
+    pub fn nav_started(&mut self, t: u32, id: u64, url: String) {
         let Some(tab) = self.tabs.get_mut(&t) else { return };
         tab.loading = 30;
         if web::RECORDING.get() == t { web::RECORDING.set(0) }
         tab.picking = false;
-        if tab.upgraded.as_deref().is_some_and(|p| address::host(p) != address::host(&url)) { tab.upgraded = None; }
+        tab.upgraded = tab.upgraded.take().filter(|(p, _)| address::host(p) == address::host(&url)).map(|(p, _)| (p, id));
         let dark = self.sites.for_url(&url).and_then(|s| s.dark).unwrap_or(b(K::DARKEN));
         if let Some(v) = self.view(t) {
             // JavaScript off everywhere still leaves our own pages working.
@@ -817,12 +818,12 @@ impl App {
         if at == 60 { self.zoom_for(t) }
         self.repaint_tab(t);
     }
-    pub fn nav_done(&mut self, t: u32, ok: bool, why: COREWEBVIEW2_WEB_ERROR_STATUS) {
+    pub fn nav_done(&mut self, t: u32, id: u64, ok: bool, why: COREWEBVIEW2_WEB_ERROR_STATUS) {
         let Some(tab) = self.tabs.get_mut(&t) else { return };
         tab.loading = 0;
-        // The http address that https is tried in place of ends as cancelled too, before the
-        // attempt has: what to go back to must outlive that.
-        let retry = if why == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED && !ok { None } else { tab.upgraded.take().filter(|_| !ok) };
+        // The page before and the http address given up end at about the same time, and say nothing of this.
+        let ours = tab.upgraded.as_ref().is_some_and(|x| x.1 == id);
+        let retry = if ours { tab.upgraded.take().map(|x| x.0).filter(|_| !ok && why != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED) } else { None };
         if let Some(plain) = retry {
             if let Some(x) = address::host(&plain) { web::PLAIN.with_borrow_mut(|p| p.insert(x.to_string())); }
             return self.go(t, &plain);

@@ -310,7 +310,9 @@ impl View {
                         }
                     }
                 }
-                post(move |app| app.nav_started(tab, url));
+                let mut id = 0;
+                a.NavigationId(&mut id)?;
+                post(move |app| app.nav_started(tab, id, url));
                 Ok(())
             });
             on!(web, add_ContentLoading, ContentLoadingEventHandler, move |_, _| { post(move |a| a.nav_step(tab, 60)); Ok(()) });
@@ -322,7 +324,9 @@ impl View {
                 let ok = flag(|p| a.IsSuccess(p));
                 let mut why = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                 let _ = a.WebErrorStatus(&mut why);
-                post(move |app| app.nav_done(tab, ok, why));
+                let mut id = 0;
+                a.NavigationId(&mut id)?;
+                post(move |app| app.nav_done(tab, id, ok, why));
                 Ok(())
             });
             on!(web, add_SourceChanged, SourceChangedEventHandler, move |w, a| {
