@@ -78,6 +78,9 @@ jobs:
       - run: node tests/switch.mjs dist/Rusearch/rusearch.exe
         if: always()
         timeout-minutes: 6
+      - run: node tests/profiles.mjs dist/Rusearch/rusearch.exe
+        if: always()
+        timeout-minutes: 4
       - run: node tests/http.mjs dist/Rusearch/rusearch.exe
         if: always()
         timeout-minutes: 3

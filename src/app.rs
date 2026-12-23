@@ -13,11 +13,11 @@ use crate::settings::{self, b, i, is, l, s, K};
 use crate::sites::Sites;
 use crate::web::{self, NewWindow, View};
 use crate::win::{self, Win};
-use crate::{address, draw, shield, store};
+use crate::{address, draw, profiles, shield, store};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -121,7 +121,19 @@ pub struct Tab {
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
-pub struct Space { pub id: u32, pub name: String, pub profile: String }
+pub struct Space {
+    pub id: u32, pub name: String,
+    /// Chromium's name for its sign-ins, and where its bookmarks and history are. "" is the first profile's.
+    pub profile: String,
+    /// "#rrggbb", or "" for one picked by its number.
+    #[serde(skip_serializing_if = "String::is_empty")] pub colour: String,
+    /// A file in the avatars folder, or "".
+    #[serde(skip_serializing_if = "String::is_empty")] pub picture: String,
+}
+
+/// What a profile keeps for itself.
+#[derive(Default)]
+pub struct Own { pub history: History, pub bookmarks: Bookmarks, pub top: Vec<(String, String)> }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(default)]
@@ -138,7 +150,9 @@ struct Session { spaces: Vec<Space>, wins: Vec<KeptWin> }
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-pub struct State { pub shielded: HashSet<String>, pub ublock: HashMap<String, crate::blocker::Added>, pub ublock_ids: HashMap<String, String>, wipe: HashSet<String>, wipe_what: Vec<String> }
+pub struct State { pub shielded: HashSet<String>, pub ublock: HashMap<String, crate::blocker::Added>, pub ublock_ids: HashMap<String, String>, wipe: HashSet<String>, wipe_what: Vec<String>,
+    /// Profiles removed, whose folders Chromium still had open.
+    gone: Vec<String> }
 
 pub enum Ask { Rename(u32), NewSpace, RenameSpace(u32) }
 
@@ -150,14 +164,15 @@ pub struct App {
     pub tabs: HashMap<u32, Tab>,
     pub spaces: Vec<Space>,
     next: u32,
-    pub history: History,
-    pub bookmarks: Bookmarks,
+    /// By the profile whose files they are, once it has been looked at.
+    own: HashMap<String, Own>,
+    none: Own,
+    pictures: HashMap<String, Option<Rc<draw::Bitmap>>>,
     pub sites: Sites,
     pub downloads: Downloads,
     pub closed: VecDeque<Kept>,
     pub icons: HashMap<String, Option<Rc<draw::Bitmap>>>,
     pub wall: Option<(String, Option<draw::Bitmap>)>,
-    pub top: Vec<(String, String)>,
     pub panel: Option<Panel>,
     pub failure: Option<String>,
     pub needs_restart: bool,
@@ -191,22 +206,20 @@ pub struct App {
 impl App {
     pub fn new(data: PathBuf) -> App {
         let state: State = store::read("state.json").and_then(|x| serde_json::from_slice(&x).ok()).unwrap_or_default();
-        let mut a = App {
-            data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
-            history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
-            icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
+        App {
+            data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), ..Default::default() }], next: 1,
+            own: HashMap::new(), none: Own::default(), pictures: HashMap::new(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
+            icons: HashMap::new(), wall: None, panel: None, failure: None, needs_restart: false, state,
             shield_turn: 0, shield_stale: false, shield_plain: false, shield_again: HashSet::new(), shield_failed: HashMap::new(), previews: vec![], memory: Default::default(), from_page: false, ublock: Default::default(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
-        };
-        if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
-        a.refresh_top();
-        a
+        }
     }
 
     /// Clears what a quit couldn't, before Chromium opens the files.
     pub fn wipe_leftovers(&mut self) {
         if self.state.wipe.is_empty() { return; }
         for p in std::mem::take(&mut self.state.wipe) {
-            let dir = self.data.join("EBWebView").join(if p.is_empty() { "Default" } else { &p });
+            if !p.is_empty() && !profiles::valid(&p) { continue; }
+            let dir = self.data.join("EBWebView").join(profiles::folder(&p));
             for what in &self.state.wipe_what {
                 let parts: &[&str] = match what.as_str() {
                     "cookies" => &["Network", "Local Storage", "Session Storage", "IndexedDB", "Service Worker", "File System", "WebStorage", "shared_proto_db"],
@@ -261,7 +274,179 @@ impl App {
     pub fn shown_url(url: &str) -> String {
         url.strip_prefix(web::ORIGIN).map(|n| format!("search://{n}")).unwrap_or_else(|| url.to_string())
     }
-    pub fn refresh_top(&mut self) { self.top = if b(K::HOME_SITES) { self.history.top_sites(i(K::HOME_COUNT) as usize) } else { vec![] }; }
+    pub fn refresh_top(&mut self) { for o in self.own.values_mut() { o.top = tops(&o.history) } }
+
+    // ---- what each profile keeps
+
+    /// Where a profile's bookmarks and history are. The first profile's are the files without a name, whatever Chromium calls it.
+    fn key(&self, profile: &str) -> String { if self.spaces.first().is_some_and(|s| s.profile == profile) { String::new() } else { profile.to_string() } }
+    fn space_key(&self, space: u32) -> String { self.key(self.spaces.iter().find(|s| s.id == space).map_or("", |s| &s.profile)) }
+    pub fn key_of(&self, t: u32) -> String { self.space_key(self.tabs.get(&t).map_or(0, |t| t.space)) }
+    pub fn key_in(&self, h: isize) -> String { self.space_key(self.win(h).map_or(0, |w| w.space)) }
+    /// Reads them the first time they are wanted. Nothing is ever written that wasn't read here first.
+    fn need(&mut self, key: &str) -> &mut Own {
+        self.own.entry(key.to_string()).or_insert_with(|| { let history = History::load(key); Own { top: tops(&history), history, bookmarks: Bookmarks::load(key) } })
+    }
+    /// The window's profile, for drawing: empty until it has been read.
+    pub fn own_in(&self, h: isize) -> &Own { self.own.get(&self.key_in(h)).unwrap_or(&self.none) }
+    pub fn own_of(&self, t: u32) -> &Own { self.own.get(&self.key_of(t)).unwrap_or(&self.none) }
+    pub fn own_in_mut(&mut self, h: isize) -> &mut Own { let k = self.key_in(h); self.need(&k) }
+    pub fn own_of_mut(&mut self, t: u32) -> &mut Own { let k = self.key_of(t); self.need(&k) }
+    /// The closed tabs of a profile can no longer be opened again.
+    pub fn forget_closed(&mut self, key: &str) {
+        let mine: Vec<u32> = self.spaces.iter().filter(|s| self.key(&s.profile) == key).map(|s| s.id).collect();
+        self.closed.retain(|c| !mine.contains(&c.space));
+    }
+    /// Every profile's history, read for the moment where it isn't in use.
+    fn every_history(&mut self, f: impl Fn(&mut History)) {
+        let keys: HashSet<String> = self.spaces.iter().map(|s| self.key(&s.profile)).collect();
+        for k in keys { match self.own.get_mut(&k) { Some(o) => f(&mut o.history), None => f(&mut History::load(&k)) } }
+    }
+    /// Forgets what is older than the settings keep, in every profile.
+    fn prune(&mut self) {
+        let days = i(K::HISTORY_DAYS);
+        if days > 0 { self.every_history(|h| h.prune(days as u32, now())); self.refresh_top() }
+    }
+    fn fresh(&self) -> String {
+        profiles::fresh(now(), |p| self.spaces.iter().any(|s| profiles::same(&s.profile, p)) || self.state.gone.iter().any(|g| profiles::same(g, p)) || self.data.join("EBWebView").join(profiles::folder(p)).exists())
+    }
+    /// What a session file says of profiles is put right before any of it names a file.
+    fn mend_spaces(&mut self) {
+        for n in 0..self.spaces.len() {
+            let p = self.spaces[n].profile.clone();
+            // Two spellings of one name would be two lists written to one file.
+            let first = self.spaces[..n].iter().find(|s| profiles::same(&s.profile, &p)).map(|s| s.profile.clone());
+            let s = &mut self.spaces[n];
+            if let Some(f) = first { s.profile = f }
+            if profiles::colour(&s.colour).is_none() { s.colour.clear() }
+            if !profiles::picture(&s.picture) { s.picture.clear() }
+            // One that can't name a file gets a name that can, and so starts empty rather than as the first profile.
+            if !p.is_empty() && !profiles::valid(&p) { self.spaces[n].profile = self.fresh() }
+        }
+    }
+    /// Deletes what Chromium kept for the profiles removed last time, before it opens anything.
+    fn sweep_gone(&mut self) {
+        if self.state.gone.is_empty() { return; }
+        let gone = std::mem::take(&mut self.state.gone);
+        for p in gone {
+            // A name is never given twice, but the file is only a file: look again.
+            if !profiles::ours(&p) || self.spaces.iter().any(|s| profiles::same(&s.profile, &p)) { continue; }
+            let dir = self.data.join("EBWebView").join(profiles::folder(&p));
+            let _ = std::fs::remove_dir_all(&dir);
+            if dir.exists() { self.state.gone.push(p) }
+        }
+        self.save_state();
+    }
+
+    // ---- profiles
+
+    pub fn space_colour(&self, id: u32) -> u32 {
+        const AUTO: [u32; 8] = [0x4f8ef7, 0xe5534b, 0x3fb950, 0xd29922, 0xa371f7, 0xdb61a2, 0x2bb3a3, 0xf0883e];
+        self.spaces.iter().find(|s| s.id == id).and_then(|s| profiles::colour(&s.colour)).unwrap_or(AUTO[id as usize % AUTO.len()])
+    }
+    pub fn space_picture(&mut self, id: u32) -> Option<Rc<draw::Bitmap>> {
+        let name = self.spaces.iter().find(|s| s.id == id).map(|s| s.picture.clone()).filter(|n| profiles::picture(n))?;
+        if let Some(p) = self.pictures.get(&name) { return p.clone(); }
+        let p = store::read(&avatar(&name)).and_then(|x| draw::Bitmap::decode(&x, 96)).map(Rc::new);
+        self.pictures.insert(name, p.clone());
+        p
+    }
+    /// "#rrggbb", or "" for the one it had by itself.
+    pub fn set_space_colour(&mut self, id: u32, colour: &str) {
+        if !colour.is_empty() && profiles::colour(colour).is_none() { return; }
+        if let Some(s) = self.spaces.iter_mut().find(|s| s.id == id) { s.colour = colour.into() }
+        self.spaces_changed();
+    }
+    /// Keeps a copy of the picture, if it is one. None takes the picture away.
+    pub fn set_space_picture(&mut self, id: u32, from: Option<&Path>) {
+        let Some(at) = self.spaces.iter().position(|s| s.id == id) else { return };
+        let mut name = String::new();
+        if let Some(from) = from {
+            let ext = from.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !std::fs::metadata(from).is_ok_and(|m| m.len() <= 16 << 20) { return; }
+            let Ok(bytes) = std::fs::read(from) else { return };
+            let Some(pic) = draw::Bitmap::decode(&bytes, 96) else { return };
+            name = (now()..).map(|n| format!("{n}.{ext}")).find(|n| !self.spaces.iter().any(|s| s.picture == *n) && !self.data.join(avatar(n)).exists()).unwrap_or_default();
+            if !profiles::picture(&name) { return; }
+            store::write(&avatar(&name), bytes);
+            self.pictures.insert(name.clone(), Some(Rc::new(pic)));
+        }
+        let old = std::mem::replace(&mut self.spaces[at].picture, name);
+        self.drop_picture(&old);
+        self.spaces_changed();
+    }
+    fn drop_picture(&mut self, name: &str) {
+        if !profiles::picture(name) || self.spaces.iter().any(|s| s.picture == name) { return; }
+        store::remove(&avatar(name));
+        self.pictures.remove(name);
+    }
+    fn spaces_changed(&mut self) { for w in &self.wins { win::invalidate(w.id) } self.dirty() }
+    pub fn new_profile(&mut self) { self.ask(Ask::NewSpace, "", "Name the profile") }
+    /// Whether it shares its sign-ins, bookmarks and history with another, and so can be given its own.
+    pub fn can_own(&self, id: u32) -> bool {
+        self.spaces.first().is_some_and(|f| f.id != id) && self.spaces.iter().find(|s| s.id == id).is_some_and(|s| self.spaces.iter().any(|o| o.id != id && profiles::same(&o.profile, &s.profile)))
+    }
+    /// Asks, then gives it its own sign-ins, bookmarks and history. There is no way back, and nothing to lose either.
+    pub fn own_profile(&mut self, id: u32) {
+        let (Some(h), true) = (self.front(), self.can_own(id)) else { return };
+        let name = self.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+        let text = format!("Give \u{201c}{name}\u{201d} its own sign-ins, bookmarks and history?\n\nIt starts empty and signed out. Nothing is deleted: what it shares now stays with the other profiles.");
+        later(move || if win::confirm(h, &text) { post(move |a| a.make_own(id)) });
+    }
+    fn make_own(&mut self, id: u32) {
+        if !self.can_own(id) { return; }
+        let p = self.fresh();
+        if let Some(s) = self.spaces.iter_mut().find(|s| s.id == id) { s.profile = p }
+        // Its pages load again, as the new profile.
+        for t in self.tabs.values_mut().filter(|t| t.space == id) { if let Some(v) = t.view.take() { v.close() } t.making = false; }
+        for h in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() { self.wake_panes(h) }
+        self.dirty();
+    }
+    /// What to ask before removing it. None for the first profile, which stays.
+    pub fn removal_text(&self, id: u32) -> Option<String> {
+        let s = self.spaces.iter().skip(1).find(|s| s.id == id)?;
+        let tabs = self.tabs.values().filter(|t| t.space == id && !t.url.is_empty()).count();
+        let open = match tabs { 0 => String::new(), 1 => "Its tab closes. ".into(), n => format!("Its {n} tabs close. ") };
+        Some(match self.spaces.iter().find(|o| o.id != id && profiles::same(&o.profile, &s.profile)) {
+            Some(o) => format!("Remove the profile \u{201c}{}\u{201d}?\n\n{open}Its bookmarks, history, sign-ins and extensions stay, since \u{201c}{}\u{201d} shares them.", s.name, o.name),
+            None => format!("Remove the profile \u{201c}{}\u{201d}?\n\n{open}Its bookmarks, history, sign-ins and extensions are deleted for good. This can\u{2019}t be undone.", s.name),
+        })
+    }
+    pub fn ask_remove(&mut self, id: u32) {
+        let (Some(h), Some(text)) = (self.front(), self.removal_text(id)) else { return };
+        later(move || if win::confirm(h, &text) { post(move |a| a.remove_profile(id)) });
+    }
+    /// Closes its tabs and deletes what it kept, unless another profile keeps the same.
+    pub fn remove_profile(&mut self, id: u32) {
+        if self.removal_text(id).is_none() { return; }
+        let Some(s) = self.spaces.iter().find(|s| s.id == id).cloned() else { return };
+        let p = s.profile;
+        let alone = profiles::valid(&p) && !self.spaces.iter().any(|o| o.id != id && profiles::same(&o.profile, &p));
+        let chromium = self.tabs.values().filter(|t| t.space == id && !t.private && alone && profiles::ours(&p))
+            .find_map(|t| windows::core::Interface::cast::<ICoreWebView2Profile8>(&t.view.as_ref()?.profile()?).ok());
+        self.delete_space(id);
+        self.closed.retain(|k| k.space != id);
+        self.drop_picture(&s.picture);
+        if alone {
+            self.own.remove(&p);
+            for (base, ext) in [("bookmarks", "json"), ("history", "log")] { if let Some(f) = profiles::file(base, ext, &p) { store::remove(&f) } }
+            self.state.shielded.remove(&p);
+            self.state.ublock.remove(&p);
+            self.state.wipe.remove(&p);
+            self.used.remove(&p);
+            self.waiting.remove(&p);
+            self.shield_again.remove(&p);
+            self.shield_failed.remove(&p);
+            if profiles::ours(&p) {
+                if let Some(c) = chromium { unsafe { let _ = c.Delete(); } }
+                // Chromium may still hold the folder: what is left of it goes at the next start.
+                self.state.gone.push(p);
+            }
+            self.save_state();
+        }
+        // So that no start finds the profile in the session with its files gone.
+        self.save_session();
+    }
 
     pub fn repaint(&self, h: isize) { win::invalidate(h) }
     pub fn repaint_tab(&self, t: u32) { win::invalidate(self.home_of(t)) }
@@ -593,6 +778,7 @@ impl App {
     }
     /// Loads and places what the window now shows.
     pub fn wake_panes(&mut self, h: isize) {
+        self.own_in_mut(h);
         for p in self.panes(h).0 { self.wake(p); self.ensure(p) }
         self.place(h);
         self.sweeping();
@@ -829,13 +1015,6 @@ impl App {
         }
         self.dirty();
     }
-    /// Its own cookies and sign-ins, or the shared ones. Its pages load again in the other profile.
-    pub fn space_profile(&mut self, id: u32) {
-        if let Some(s) = self.spaces.iter_mut().find(|s| s.id == id) { s.profile = if s.profile.is_empty() { format!("Space{id}") } else { String::new() } }
-        for t in self.tabs.values_mut().filter(|t| t.space == id) { if let Some(v) = t.view.take() { v.close() } t.making = false; }
-        for h in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() { self.wake_panes(h) }
-        self.dirty();
-    }
 
     // ---- what pages say
 
@@ -876,7 +1055,7 @@ impl App {
             tab.crashed = false;
             let typed = std::mem::take(&mut tab.by_hand);
             if let Some((x, y)) = tab.scroll.take().filter(|p| *p != (0, 0)) { if let Some(v) = &tab.view { v.script(&format!("scrollTo({x},{y})")) } }
-            if !tab.private && b(K::KEEP_HISTORY) && !tab.url.starts_with(web::ORIGIN) { self.history.visit(&tab.url, &tab.title, typed, now()); }
+            if !tab.private && b(K::KEEP_HISTORY) && !tab.url.starts_with(web::ORIGIN) { let (u, n) = (tab.url.clone(), tab.title.clone()); self.own_of_mut(t).history.visit(&u, &n, typed, now()); }
         }
         self.repaint_tab(t);
         self.dirty();
@@ -886,15 +1065,15 @@ impl App {
         if url == "about:blank" && !tab.url.is_empty() && tab.loading > 0 { return; }
         if tab.url != url && !same_page { tab.title.clear(); }
         tab.url = url;
-        if same_page && !tab.private && b(K::KEEP_HISTORY) && tab.loading == 0 { self.history.visit(&tab.url, &tab.title, false, now()); }
+        if same_page && !tab.private && b(K::KEEP_HISTORY) && tab.loading == 0 { let (u, n) = (tab.url.clone(), tab.title.clone()); self.own_of_mut(t).history.visit(&u, &n, false, now()); }
         self.repaint_tab(t);
         self.dirty();
     }
     pub fn titled(&mut self, t: u32, title: String) {
         let Some(tab) = self.tabs.get_mut(&t) else { return };
         tab.title = title.chars().filter(|c| !c.is_control()).take(300).collect();
-        if !tab.private && b(K::KEEP_HISTORY) { self.history.set_title(&tab.url, &tab.title); }
-        let (h, front) = (tab.win, tab.title.clone());
+        let (h, front, keep) = (tab.win, tab.title.clone(), (!tab.private && b(K::KEEP_HISTORY)).then(|| tab.url.clone()));
+        if let Some(u) = keep { self.own_of_mut(t).history.set_title(&u, &front); }
         if self.active(h) == Some(t) { win::title(h, &front) }
         self.repaint(h);
         self.dirty();
@@ -1100,7 +1279,7 @@ impl App {
         let open: Vec<OpenTab> = labels.iter().map(|(id, t, u)| OpenTab { id: *id, title: t, url: u }).collect();
         let rows = match mode {
             Mode::Switch => omnibox::switcher(typed, &open, true),
-            Mode::Address => omnibox::rows_for(typed, panel::text() != typed, &self.history, &self.bookmarks, &open, &p.suggestions),
+            Mode::Address => { let o = self.own_of(tab); omnibox::rows_for(typed, panel::text() != typed, &o.history, &o.bookmarks, &open, &p.suggestions) }
             _ => return,
         };
         let items = rows.iter().map(|r| panel::Item {
@@ -1125,7 +1304,7 @@ impl App {
                     _ => {}
                 }
                 let (address, tab) = (p.mode == Mode::Address, p.tab);
-                if address && b(K::S_INLINE) { if let Some(c) = omnibox::complete(&text, &self.history, &self.bookmarks) { panel::set_complete(&c) } }
+                if address && b(K::S_INLINE) { let o = self.own_of(tab); if let Some(c) = omnibox::complete(&text, &o.history, &o.bookmarks) { panel::set_complete(&c) } }
                 self.fill(&text);
                 if !address { return; }
                 unsafe {
@@ -1190,7 +1369,9 @@ impl App {
             Some(Ask::RenameSpace(id)) if !text.is_empty() => if let Some(s) = self.spaces.iter_mut().find(|s| s.id == id) { s.name = text },
             Some(Ask::NewSpace) if !text.is_empty() => {
                 let id = self.spaces.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-                self.spaces.push(Space { id, name: text, profile: String::new() });
+                // Its own from the start. A name made from the number would come round again, and bring what was there before.
+                let profile = self.fresh();
+                self.spaces.push(Space { id, name: text, profile, ..Default::default() });
                 self.go_space(id);
             }
             _ => {}
@@ -1244,7 +1425,9 @@ impl App {
 
     pub fn internal(&mut self, name: &str) {
         let url = format!("{}{name}", web::ORIGIN);
-        if let Some(t) = self.tabs.values().find(|t| t.url.split('#').next() == url.split('#').next()).map(|t| t.id) {
+        // One of another profile shows that profile's bookmarks, and going to it would leave this one.
+        let here = self.front().map(|h| self.key_in(h)).unwrap_or_default();
+        if let Some(t) = self.tabs.values().find(|t| t.url.split('#').next() == url.split('#').next() && self.space_key(t.space) == here).map(|t| t.id) {
             if name.contains('#') { self.go(t, &url) }
             return self.activate(t);
         }
@@ -1352,15 +1535,15 @@ impl App {
             Unsplit => { if let (Some(w), Some(t)) = (self.win_mut(h), t) { w.splits.retain(|(s, _)| !s.contains(&t)); } self.wake_panes(h); self.dirty() }
             FocusLeft => self.focus_pane(-1),
             FocusRight => self.focus_pane(1),
-            NewSpace => self.ask(Ask::NewSpace, "", "Name the space"),
+            NewSpace => self.new_profile(),
             NextSpace => self.step_space(1),
             PrevSpace => self.step_space(-1),
             RenameSpace => { let id = self.win(h).map(|w| w.space).unwrap_or(1); self.rename_space(id) }
-            DeleteSpace => { let id = self.win(h).map(|w| w.space).unwrap_or(1); if self.spaces.len() > 1 { later(move || if win::confirm(h, "Delete this space and close its tabs?") { post(move |a| a.delete_space(id)) }) } }
+            DeleteSpace => { let id = self.win(h).map(|w| w.space).unwrap_or(1); self.ask_remove(id) }
             Find => { let was = self.find_term.clone(); self.show_panel(Mode::Find, &was, "Find on page", None, false); if !was.is_empty() { self.find_start(was) } }
             FindNext => if self.find_term.is_empty() { self.run(Find) } else { self.find_step(true) },
             FindPrev => self.find_step(false),
-            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| !t.url.is_empty() && !t.url.starts_with(web::ORIGIN)) { let (u, n) = (t.url.clone(), self.label(t)); self.bookmarks.toggle(&u, &n, now()); self.marks_changed() },
+            Bookmark => if let Some(t) = t.and_then(|t| self.tabs.get(&t)).filter(|t| !t.url.is_empty() && !t.url.starts_with(web::ORIGIN)) { let (u, n) = (t.url.clone(), self.label(t)); self.own_in_mut(h).bookmarks.toggle(&u, &n, now()); self.marks_changed() },
             Bookmarks => self.internal("bookmarks"),
             History => self.internal("history"),
             Downloads => self.internal("downloads"),
@@ -1393,7 +1576,7 @@ impl App {
     pub fn pin(&mut self, t: u32) { if let Some(t) = self.tabs.get_mut(&t) { if !t.url.is_empty() { t.pinned = !t.pinned } } self.renew_scripts(); self.repaint_tab(t); self.dirty() }
     pub fn mute(&mut self, t: u32) { if let Some(t) = self.tabs.get_mut(&t) { t.muted = !t.muted; if let Some(v) = &t.view { v.mute(t.muted) } } self.repaint_tab(t) }
     pub fn rename(&mut self, t: u32) { let Some(tab) = self.tabs.get(&t) else { return }; let n = self.label(tab); self.ask(Ask::Rename(t), &n, "Empty for the page's own title") }
-    pub fn rename_space(&mut self, id: u32) { let n = self.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(); self.ask(Ask::RenameSpace(id), &n, "Name the space") }
+    pub fn rename_space(&mut self, id: u32) { let n = self.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(); self.ask(Ask::RenameSpace(id), &n, "Name the profile") }
     /// Sleeps a tab even if it is in front, going to the one before it.
     pub fn put_away(&mut self, t: u32) {
         let Some(h) = self.tabs.get(&t).map(|t| t.win) else { return };
@@ -1422,7 +1605,7 @@ impl App {
         if k == K::THEME { draw::refresh_theme(); }
         if k == K::HOME_IMAGE || k == K::HOME_BG { self.wall = None }
         if k == K::HOME_SITES || k == K::HOME_COUNT { self.refresh_top() }
-        if k == K::HISTORY_DAYS && i(k) > 0 { self.history.prune(i(k) as u32, now()) }
+        if k == K::HISTORY_DAYS { self.prune() }
         if k == K::GLOBAL_HOTKEY { win::hotkey() }
         for t in self.tabs.values() { if let Some(v) = &t.view { v.apply() } }
         if k == K::ZOOM { for t in self.tabs.keys().copied().collect::<Vec<_>>() { self.zoom_for(t) } }
@@ -1463,6 +1646,9 @@ impl App {
         let mut kept: Session = store::read("session.json").and_then(|x| serde_json::from_slice(&x).ok()).unwrap_or_default();
         kept.spaces.retain(|s| s.id > 0);
         if !kept.spaces.is_empty() { self.spaces = kept.spaces; }
+        self.mend_spaces();
+        self.sweep_gone();
+        self.prune();
         let mode = s(K::STARTUP);
         for mut k in kept.wins {
             // Pins stay whatever the start is.
@@ -1481,6 +1667,7 @@ impl App {
         }
         if self.wins.is_empty() { win::create(self, None, false, false); }
         for h in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() {
+            self.own_in_mut(h);
             let home = (&*mode == "home").then(|| address::url_from(&s(K::HOMEPAGE))).flatten();
             match self.active(h).filter(|t| self.tabs.contains_key(t)) {
                 Some(t) if urls.is_empty() => self.activate(t),
@@ -1502,7 +1689,7 @@ impl App {
         self.save_session();
         self.downloads.save();
         for w in &self.wins { win::hide(w.id) }
-        if b(K::EXIT_HISTORY) { self.history.clear(None) }
+        if b(K::EXIT_HISTORY) { self.every_history(|h| h.clear(None)) }
         let mut what: Vec<&str> = vec![];
         if b(K::EXIT_HISTORY) { what.push("history") }
         if b(K::EXIT_COOKIES) { what.push("cookies") }
@@ -1554,6 +1741,8 @@ pub fn extensions_in(list: &ICoreWebView2BrowserExtensionList) -> Vec<ICoreWebVi
     unsafe { let _ = list.Count(&mut n); (0..n).filter_map(|i| list.GetValueAtIndex(i).ok()).collect() }
 }
 
+fn tops(h: &History) -> Vec<(String, String)> { if b(K::HOME_SITES) { h.top_sites(i(K::HOME_COUNT) as usize) } else { vec![] } }
+fn avatar(name: &str) -> String { format!("avatars/{name}") }
 fn icon_file(site: &str) -> String { format!("icons/{}.png", site.replace(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-', "_")) }
 /// A script file is one function; this makes calling it an expression.
 fn script(js: &str) -> String { format!("({})", js.trim().trim_end_matches(';')) }

@@ -128,12 +128,12 @@ commands! {
     FocusLeft "split.left" "Go to the page on the left" "Ctrl+Alt+Left";
     FocusRight "split.right" "Go to the page on the right" "Ctrl+Alt+Right";
 }
-"Spaces" {
-    NewSpace "spaces.new" "New space";
-    NextSpace "spaces.next" "Next space" "Ctrl+Alt+Down";
-    PrevSpace "spaces.previous" "Previous space" "Ctrl+Alt+Up";
-    RenameSpace "spaces.rename" "Rename space";
-    DeleteSpace "spaces.delete" "Delete space";
+"Profiles" {
+    NewSpace "spaces.new" "New profile";
+    NextSpace "spaces.next" "Next profile" "Ctrl+Alt+Down";
+    PrevSpace "spaces.previous" "Previous profile" "Ctrl+Alt+Up";
+    RenameSpace "spaces.rename" "Rename profile";
+    DeleteSpace "spaces.delete" "Remove profile";
 }
 "Find" {
     Find "find.open" "Find on page" "Ctrl+F";

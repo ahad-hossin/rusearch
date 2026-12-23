@@ -9,11 +9,10 @@
 
 use crate::address;
 use crate::settings::{self, K};
-use crate::store;
+use crate::{profiles, store};
 use std::collections::HashMap;
 use std::fmt::Write;
 
-const FILE: &str = "history.log";
 const LONGEST_URL: usize = 4096;
 const LONGEST_TITLE: usize = 300;
 
@@ -34,11 +33,13 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
 pub struct History {
     list: Vec<Entry>,
     /// Records in the file.
     lines: usize,
-    file: &'static str,
+    /// "" for one that was never read, which is never written either.
+    file: String,
     /// A page that keeps changing its title, and how often it has in a row.
     ticking: (usize, u32),
 }
@@ -67,10 +68,11 @@ fn key(url: &str) -> Option<String> {
 }
 
 impl History {
-    pub fn load() -> History { History::load_from(FILE) }
+    /// The history of the first profile, which is "", or of another.
+    pub fn load(profile: &str) -> History { profiles::file("history", "log", profile).map_or_else(History::default, |f| History::load_from(&f)) }
 
-    fn load_from(file: &'static str) -> History {
-        let mut h = History { list: vec![], lines: 0, file, ticking: (0, 0) };
+    fn load_from(file: &str) -> History {
+        let mut h = History { list: vec![], lines: 0, file: file.into(), ticking: (0, 0) };
         let Some(data) = store::read(file) else { return h };
         // What follows the last line end was cut short.
         let whole = memchr::memrchr(b'\n', &data).map_or(0, |i| i + 1);
@@ -115,12 +117,13 @@ impl History {
         let mut out = String::with_capacity(self.list.iter().map(|e| e.url.len() + e.title.len() + 24).sum());
         for e in &self.list { let _ = writeln!(out, "e\t{}\t{}\t{}\t{}\t{}", e.last, e.visits, e.typed, e.url, e.title); }
         self.lines = self.list.len();
-        if out.is_empty() { store::remove(self.file) } else { store::write(self.file, out.into_bytes()) }
+        if self.file.is_empty() { return; }
+        if out.is_empty() { store::remove(&self.file) } else { store::write(&self.file, out.into_bytes()) }
     }
 
     fn log(&mut self, line: String) {
         self.lines += 1;
-        if self.wasteful() { self.rewrite() } else { store::append(self.file, line.into_bytes()) }
+        if self.wasteful() { self.rewrite() } else if !self.file.is_empty() { store::append(&self.file, line.into_bytes()) }
     }
 
     fn find(&self, key: &str) -> Option<usize> { self.list.iter().rposition(|e| *e.url == *key) }
@@ -219,7 +222,7 @@ impl History {
     pub fn newest(&self) -> impl Iterator<Item = &Entry> { self.list.iter().rev() }
 
     #[cfg(test)]
-    pub fn for_test(entries: Vec<Entry>) -> History { History { list: entries, lines: 0, file: "history.test", ticking: (0, 0) } }
+    pub fn for_test(entries: Vec<Entry>) -> History { History { list: entries, lines: 0, file: "history.test".into(), ticking: (0, 0) } }
 }
 
 fn num(s: Option<&str>) -> Option<u64> { s?.parse().ok() }
@@ -378,7 +381,7 @@ mod tests {
             url: format!("https://www.site{}.example.com/articles/2026/{:x}/some-longer-path-{i}?id={i}", i % 700, i * 7919).into(),
             title: format!("An Article About Something {i} | The Name Of Site {}", i % 700).into(), visits: 1 + (i % 5) as u32, typed: 0, last: 1_700_000_000 + i * 60,
         }).collect();
-        History { list, lines: 0, file: "hbig", ticking: (0, 0) }
+        History { list, lines: 0, file: "hbig".into(), ticking: (0, 0) }
     }
     #[test]
     #[ignore = "timing; run with --release"]

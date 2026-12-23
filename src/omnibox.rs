@@ -363,7 +363,9 @@ mod tests {
             e("https://news.ycombinator.com/", "Hacker News", 6, 1, 0),
         ]);
         let b = |url: &str, title: &str| Bookmark { url: url.into(), title: title.into(), ..Default::default() };
-        (h, Bookmarks { list: vec![b("https://github.com/rust-lang/rust/", "Rust repo"), b("https://doc.rust-lang.org/std/", "std docs")] })
+        let mut marks = Bookmarks::default();
+        marks.list = vec![b("https://github.com/rust-lang/rust/", "Rust repo"), b("https://doc.rust-lang.org/std/", "std docs")];
+        (h, marks)
     }
     fn kinds(r: &[Row]) -> Vec<RowKind> { r.iter().map(|r| r.kind).collect() }
 

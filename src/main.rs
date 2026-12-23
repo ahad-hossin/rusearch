@@ -21,6 +21,7 @@ mod omnibox;
 mod pages;
 mod panel;
 mod preview;
+mod profiles;
 mod settings;
 mod shield;
 mod sites;
