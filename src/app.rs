@@ -174,6 +174,8 @@ pub struct App {
     pub ublock_seen: HashSet<String>,
     /// Profiles where adding it failed once.
     pub ublock_failed: HashSet<String>,
+    /// How often it was tried again for a profile, for want of something that may come.
+    pub ublock_tries: HashMap<String, u8>,
     shield_ready: bool,
     /// Pages opened before the blocker was written.
     early: Vec<u32>,
@@ -194,7 +196,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, shield_plain: false, previews: vec![], memory: Default::default(), from_page: false, ublock_seen: HashSet::new(), ublock_failed: HashSet::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, shield_plain: false, previews: vec![], memory: Default::default(), from_page: false, ublock_seen: HashSet::new(), ublock_failed: HashSet::new(), ublock_tries: HashMap::new(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -375,13 +377,13 @@ impl App {
         self.install_shield(t, profile);
     }
     fn install_shield(&mut self, t: u32, profile: String) {
-        let Some(p) = self.view(t).and_then(|v| v.profile()).and_then(|p| windows::core::Interface::cast::<ICoreWebView2Profile7>(&p).ok()) else { return self.guarded(profile, false) };
         let want = shield::needed(&shield::Config::from_settings(vec![]));
+        let Some(p) = self.view(t).and_then(|v| v.profile()).and_then(|p| windows::core::Interface::cast::<ICoreWebView2Profile7>(&p).ok()) else { return self.guarded(profile, want, false) };
         let dir = web::h(&self.shield_dir().to_string_lossy());
         let r = unsafe {
             if want {
                 let name = profile.clone();
-                p.AddBrowserExtension(&dir, &webview2_com::ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |r, _| { let ok = r.is_ok(); post(move |a| a.guarded(name, ok)); Ok(()) })))
+                p.AddBrowserExtension(&dir, &webview2_com::ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |r, _| { let ok = r.is_ok(); post(move |a| a.guarded(name, true, ok)); Ok(()) })))
             } else {
                 let name = profile.clone();
                 p.GetBrowserExtensions(&webview2_com::ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |_, list| {
@@ -390,25 +392,33 @@ impl App {
                             if web::text(|p| e.Name(p)) == "Rusearch Shield" { let _ = e.Remove(&webview2_com::BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(())))); }
                         }
                     }
-                    post(move |a| a.guarded(name, false));
+                    post(move |a| a.guarded(name, false, true));
                     Ok(())
                 })))
             }
         };
-        if r.is_err() { self.guarded(profile, false) }
+        if r.is_err() { self.guarded(profile, want, false) }
     }
-    fn guarded(&mut self, profile: String, on: bool) {
+    /// It was asked to go in, or with `want` false to come out, and that worked or didn't.
+    fn guarded(&mut self, profile: String, want: bool, ok: bool) {
+        let on = want && ok;
         if on { self.state.shielded.insert(profile.clone()); } else { self.state.shielded.remove(&profile); }
         self.save_state();
+        // The settings may have changed again meanwhile. Coming out as asked is no refusal.
+        if want != shield::needed(&shield::Config::from_settings(vec![])) {
+            let live = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.soft)).map(|t| t.id).find(|t| self.profile_of(*t) == profile);
+            if let Some(t) = live { self.waiting.entry(profile.clone()).or_default(); return self.install_shield(t, profile) }
+        }
+        let refused = want && !ok;
         let own = is(K::BLOCKER, "builtin") && b(K::SHIELD);
-        if !on && own && !self.shield_plain && crate::blocker::major() >= 119 {
+        if refused && own && !self.shield_plain && crate::blocker::major() >= 119 {
             // One expression Chromium won't have, and it takes none of the rules.
             self.shield_plain = true;
             self.shield_ready = false;
             self.early.extend(self.waiting.remove(&profile).unwrap_or_default());
             return self.renew_shield();
         }
-        if !on && shield::needed(&shield::Config::from_settings(vec![])) {
+        if refused && shield::needed(&shield::Config::from_settings(vec![])) {
             // This Chromium won't take the extension, so the pages are looked after from here.
             let js = shield::script(&shield::Config::from_settings(vec![]));
             let these: Vec<u32> = self.tabs.keys().copied().filter(|t| self.profile_of(*t) == profile).collect();
