@@ -33,6 +33,8 @@ pub struct View {
     /// Blocks through our own process: private tabs, or extensions switched off.
     /// This program itself blocks for this page, request by request: no extension does.
     pub soft: bool,
+    /// No extension runs here: a private page, or they are off altogether.
+    pub bare: bool,
     filtered: bool,
     pub scripts: Vec<String>,
     /// Counts the times they were cleared: one still on its way in then is out of date.
@@ -228,7 +230,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
+        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), bare: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)

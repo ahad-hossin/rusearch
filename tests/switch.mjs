@@ -28,7 +28,7 @@ const running = async () => { const a = (await all()).map(t => t.url); return (a
 const steady = async f => await f() && (await sleep(1500), await f());   // And stays so.
 let bad = 0;
 for (let i = 0; i < +rounds; i++) {
-  const steps = [], from = fs.statSync(TRACE).size;
+  const steps = [];
   for (let k = 0; k < 6; k++) {
     const s = Math.random() < 0.5 ? ['shield.on', k % 2 === 1] : ['shield.engine', ['ublock', 'builtin', 'both'][Math.floor(Math.random() * 3)]];
     await set(...s); const gap = [0, 0, 30, 150, 600][Math.floor(Math.random() * 5)]; await sleep(gap); steps.push(s.join('=') + '+' + gap);
@@ -38,7 +38,7 @@ for (let i = 0; i < +rounds; i++) {
   const t0 = Date.now();
   const ok = off ? await wait(() => steady(async () => !await note() && !await running()), 25000) : await wait(() => steady(async () => (await note()).startsWith('Running: uBlock Origin 1') && await running() === 'original '), 25000);
   // What follows a wrong turn is more of the same: this shows how it came about.
-  if (!ok && !bad++) console.log(fs.readFileSync(TRACE).subarray(from).toString());
+  if (!ok && !bad++) console.log(fs.readFileSync(TRACE).toString().split('\n').slice(-400).join('\n'));
   console.log(ok ? 'ok  ' : 'FAIL', off ? 'ours alone' : 'uBlock Origin', `after ${Date.now() - t0} ms`, ok ? '' : JSON.stringify([await note(), (await all()).map(t => t.type + ' ' + t.url.slice(0, 80)), steps]));
 }
 console.log(`     ${bad} of ${rounds} went wrong`);

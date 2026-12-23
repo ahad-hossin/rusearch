@@ -504,7 +504,15 @@ pub fn write(dir: &Path, c: &Config) -> io::Result<bool> {
         // `_metadata` is Chromium's compiled form of the rules, which it replaces itself.
         if stale && f.file_type().is_ok_and(|t| t.is_file()) { let _ = fs::remove_file(f.path()); }
     }
-    for (name, text) in &files { fs::write(dir.join(name), text)?; }
+    for (name, text) in &files {
+        // Chromium may hold one for a moment as it reads.
+        let mut tries = 0;
+        while let Err(e) = fs::write(dir.join(name), text) {
+            tries += 1;
+            if tries > 20 { return Err(e); }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     fs::write(&mark, hash)?;
     Ok(true)
 }

@@ -57,7 +57,7 @@ impl App {
     /// meanwhile. So for a profile there is one step at a time: look at what is there, do the
     /// one thing that is most wrong, and look again.
     pub fn ublock_check(&mut self, t: u32) {
-        if self.view(t).is_none_or(|v| v.soft) { return; }
+        if self.view(t).is_none_or(|v| v.bare) { return; }
         let profile = self.profile_of(t);
         if self.ublock.seen.contains(&profile) { return; }
         if self.ublock_want().is_none() && !self.state.ublock.contains_key(&profile) && self.state.ublock_ids.is_empty() { return; }
@@ -73,7 +73,7 @@ impl App {
         self.ublock.busy.get_mut(profile).filter(|b| b.0 == turn).map(|b| b.1 = std::time::Instant::now()).is_some()
     }
     fn ublock_profile(&self, profile: &str) -> Option<ICoreWebView2Profile7> {
-        self.tabs.values().filter(|x| self.profile_of(x.id) == profile).filter_map(|x| x.view.as_ref()).filter(|v| !v.soft).find_map(|v| v.profile()?.cast().ok())
+        self.tabs.values().filter(|x| self.profile_of(x.id) == profile).filter_map(|x| x.view.as_ref()).filter(|v| !v.bare).find_map(|v| v.profile()?.cast().ok())
     }
     fn ublock_done(&mut self, profile: String, turn: u64, right: bool) {
         trace!("ublock {turn}: done, right {right}");
@@ -82,7 +82,7 @@ impl App {
         let again = self.ublock.again.remove(&profile);
         if right && !again { self.ublock.seen.insert(profile); return; }
         // For want of a page the next one asks. If not, the settings changed.
-        let live = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.soft)).map(|t| t.id).find(|t| self.profile_of(*t) == profile);
+        let live = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.bare)).map(|t| t.id).find(|t| self.profile_of(*t) == profile);
         if let Some(t) = live.filter(|_| again) { self.ublock_check(t) }
     }
     fn ublock_look(&mut self, profile: String, turn: u64) {

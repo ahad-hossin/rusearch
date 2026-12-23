@@ -23,9 +23,8 @@ jobs:
         do:
           - "switch.mjs dist/Rusearch/rusearch.exe 20"
           - "switch.mjs dist/Rusearch/rusearch.exe 21"
-          - "start.mjs dist/Rusearch/rusearch.exe {} '{\"shield.on\":false}' {} '{\"shield.on\":false}'"
-          - "start.mjs dist/Rusearch/rusearch.exe '{\"shield.on\":false}' {} '{\"shield.on\":false}' {}"
-          - "start.mjs dist/Rusearch/rusearch.exe '{\"shield.engine\":\"builtin\"}' '{\"shield.engine\":\"builtin\"}' '{\"memory.lite\":false}'"
+          - "switch.mjs dist/Rusearch/rusearch.exe 41"
+          - "switch.mjs dist/Rusearch/rusearch.exe 40"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

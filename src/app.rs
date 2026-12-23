@@ -166,6 +166,9 @@ pub struct App {
     shield_turn: u32,
     shield_stale: bool,
     shield_plain: bool,
+    /// Written again while it was going into these profiles.
+    shield_again: HashSet<String>,
+    shield_failed: HashMap<String, u8>,
     pub previews: Vec<crate::preview::Preview>,
     pub memory: crate::memory::Memory,
     /// The Settings page itself is doing the changing.
@@ -192,7 +195,7 @@ impl App {
             data, wins: vec![], tabs: HashMap::new(), spaces: vec![Space { id: 1, name: "Home".into(), profile: String::new() }], next: 1,
             history: History::load(), bookmarks: Bookmarks::load(), sites: Sites::load(), downloads: Downloads::load(), closed: VecDeque::new(),
             icons: HashMap::new(), wall: None, top: vec![], panel: None, failure: None, needs_restart: false, state,
-            shield_turn: 0, shield_stale: false, shield_plain: false, previews: vec![], memory: Default::default(), from_page: false, ublock: Default::default(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
+            shield_turn: 0, shield_stale: false, shield_plain: false, shield_again: HashSet::new(), shield_failed: HashMap::new(), previews: vec![], memory: Default::default(), from_page: false, ublock: Default::default(), shield_ready: false, early: vec![], waiting: HashMap::new(), cycle: None, used: HashSet::new(), quitting: false, clearing: 0, find: None, find_term: String::new(),
         };
         if i(K::HISTORY_DAYS) > 0 { a.history.prune(i(K::HISTORY_DAYS) as u32, now()); }
         a.refresh_top();
@@ -396,6 +399,11 @@ impl App {
         };
         if r.is_err() { self.guarded(profile, want, false) }
     }
+    fn shield_retry(&mut self, profile: String) {
+        let live = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.soft)).map(|t| t.id).find(|t| self.profile_of(*t) == profile);
+        // With no page left there is nothing to put it in for: the next one asks.
+        match live { Some(t) => self.install_shield(t, profile), None => { self.waiting.remove(&profile); } }
+    }
     /// It was asked to go in, or with `want` false to come out, and that worked or didn't.
     fn guarded(&mut self, profile: String, want: bool, ok: bool) {
         trace!("our extension: wanted {want}, done {ok}");
@@ -403,13 +411,28 @@ impl App {
         if on { self.state.shielded.insert(profile.clone()); } else { self.state.shielded.remove(&profile); }
         self.save_state();
         // The settings may have changed again meanwhile. Coming out as asked is no refusal.
-        if want != shield::needed(&shield::Config::from_settings(vec![])) {
+        let again = self.shield_again.remove(&profile);
+        if ok { self.shield_failed.remove(&profile); }
+        // Chromium may have read the files as they were being written. Three times is a no.
+        let modern = crate::blocker::major() >= 119;
+        if want && !ok && modern && !again {
+            let n = self.shield_failed.entry(profile.clone()).or_default();
+            *n += 1;
+            if *n < 3 {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    post_remote(move |a| a.shield_retry(profile));
+                });
+                return;
+            }
+        }
+        if again || want != shield::needed(&shield::Config::from_settings(vec![])) {
             let live = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.soft)).map(|t| t.id).find(|t| self.profile_of(*t) == profile);
             if let Some(t) = live { self.waiting.entry(profile.clone()).or_default(); return self.install_shield(t, profile) }
         }
         let refused = want && !ok;
         let own = is(K::BLOCKER, "builtin") && b(K::SHIELD);
-        if refused && own && !self.shield_plain && crate::blocker::major() >= 119 {
+        if refused && own && !self.shield_plain && modern {
             // One expression Chromium won't have, and it takes none of the rules.
             self.shield_plain = true;
             self.shield_ready = false;
@@ -417,6 +440,7 @@ impl App {
             return self.renew_shield();
         }
         if refused && shield::needed(&shield::Config::from_settings(vec![])) {
+            trace!("our extension is refused");
             // This Chromium won't take the extension, so the pages are looked after from here.
             let js = shield::script(&shield::Config::from_settings(vec![]));
             let these: Vec<u32> = self.tabs.keys().copied().filter(|t| self.profile_of(*t) == profile).collect();
@@ -446,13 +470,22 @@ impl App {
         let lists = soft.on && (standard || !mine.is_empty());
         // Until the lists are in, the sites known to the program do.
         if !lists { web::BLOCKER.set(Rc::new(shield::Blocker::new(&soft))); }
+        // The files are one set, which Chromium reads: one writes at a time, and none that has been overtaken.
+        static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LAST.store(turn, std::sync::atomic::Ordering::SeqCst);
+        let overtaken = move || LAST.load(std::sync::atomic::Ordering::SeqCst) != turn;
         std::thread::spawn(move || {
             let send = move |blocker, changed| post_remote(move |a| a.shield_written(turn, blocker, changed));
             if !lists {
+                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+                if overtaken() { return; }
                 let _ = std::fs::remove_file(shield::kept());
                 return send(shield::Blocker::new(&soft), shield::write(&dir, &ext).unwrap_or(false));
             }
             let build = || {
+                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+                if overtaken() { return; }
                 let stamp = shield::stamp(&mine, standard, &ext);
                 if shield::written(&dir) { if let Some(b) = shield::Blocker::load(&shield::kept(), &stamp, &soft) { return send(b, false); } }
                 let job = shield::Job { mine: mine.clone(), standard, soft: soft.clone(), ext: ext.clone(), stamp: stamp.clone() };
@@ -479,7 +512,9 @@ impl App {
             let live: Vec<u32> = self.tabs.values().filter(|t| t.view.as_ref().is_some_and(|v| !v.soft)).map(|t| t.id).filter(|t| !early.contains(t)).collect();
             for t in live {
                 let p = self.profile_of(t);
-                if seen.insert(p.clone()) && !self.waiting.contains_key(&p) { self.waiting.insert(p.clone(), vec![]); self.install_shield(t, p) }
+                if !seen.insert(p.clone()) { continue; }
+                // What is going in now may be what was there before.
+                if self.waiting.contains_key(&p) { self.shield_again.insert(p); } else { self.waiting.insert(p.clone(), vec![]); self.install_shield(t, p) }
             }
         }
         for t in early { if self.view(t).is_some() { self.guard(t) } }
