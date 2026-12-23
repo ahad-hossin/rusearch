@@ -173,19 +173,13 @@ fn act(what: What) {
 fn shown(a: &App) { for w in &a.wins { win::invalidate(w.id) } }
 /// What can be done to a profile. Dialogs wait until the app is free.
 fn actions(a: &App, h: isize, id: u32) -> Vec<Item> {
-    let Some(s) = a.spaces.iter().find(|s| s.id == id) else { return vec![] };
     let mut colours: Vec<Item> = COLOURS.iter().map(|(n, c)| row(n, move |a| { a.set_space_colour(id, c); shown(a) })).collect();
     colours.extend([Item::Line, row("Automatic", move |a| { a.set_space_colour(id, ""); shown(a) })]);
     let mut v = vec![row("Rename…", move |a| a.rename_space(id)), Item::Sub("Colour".into(), colours),
         row("Picture…", move |_| later(move || if let Some(p) = win::pick(h, false, Some(("Pictures", "*.png;*.jpg;*.jpeg;*.bmp;*.gif"))) { post(move |a| { a.set_space_picture(id, Some(Path::new(&p))); shown(a) }) })),
         row("Remove picture", move |a| { a.set_space_picture(id, None); shown(a) })];
-    if s.profile.is_empty() && a.spaces[0].id != id {
-        let ask = format!("Give {} its own sign-ins, bookmarks and history?\n\nIt starts empty and signed out. Nothing is deleted.", s.name);
-        v.push(row("Give it its own sign-ins, bookmarks and history", move |_| later(move || if win::confirm(h, &ask) { post(move |a| a.own_profile(id)) })));
-    }
-    if let Some(ask) = a.removal_text(id) {
-        v.extend([Item::Line, row("Remove profile…", move |_| later(move || if win::confirm(h, &ask) { post(move |a| a.remove_profile(id)) }))]);
-    }
+    if a.can_own(id) { v.push(row("Give it its own sign-ins, bookmarks and history…", move |a| a.own_profile(id))) }
+    if a.removal_text(id).is_some() { v.extend([Item::Line, row("Remove profile…", move |a| a.ask_remove(id))]) }
     v
 }
 fn manage(a: &App, h: isize) -> Vec<Item> {
@@ -317,29 +311,5 @@ mod tests {
         assert_eq!(next(&[What::Pencil, What::Manage, What::Add], None, true), What::Add);
         // A profile that went away while the card was open.
         assert_eq!(next(&all, Some(What::Go(9)), true), What::Go(2));
-    }
-}
-
-// ======== STAND-INS, to be deleted at the merge: the real ones live in app.rs ========
-thread_local! { static STAND: RefCell<std::collections::HashMap<u32, (String, Option<Option<Rc<draw::Bitmap>>>)>> = RefCell::default(); }
-impl App {
-    pub fn space_colour(&self, id: u32) -> u32 {
-        STAND.with_borrow(|s| s.get(&id).and_then(|x| crate::settings::parse_color(&x.0))).or_else(|| crate::settings::parse_color(COLOURS[id as usize % 8].1)).unwrap_or(0)
-    }
-    /// Until the real one: avatars\<id>.png in the data folder, or what was picked since the start.
-    pub fn space_picture(&mut self, id: u32) -> Option<Rc<draw::Bitmap>> {
-        let file = self.data.join("avatars").join(format!("{id}.png"));
-        STAND.with_borrow_mut(|s| s.entry(id).or_default().1.get_or_insert_with(|| draw::Bitmap::from_file(&file.to_string_lossy(), 96).map(Rc::new)).clone())
-    }
-    pub fn set_space_colour(&mut self, id: u32, colour: &str) { STAND.with_borrow_mut(|s| s.entry(id).or_default().0 = colour.into()) }
-    pub fn set_space_picture(&mut self, id: u32, file: Option<&Path>) {
-        let pic = file.and_then(|f| draw::Bitmap::from_file(&f.to_string_lossy(), 96)).map(Rc::new);
-        STAND.with_borrow_mut(|s| s.entry(id).or_default().1 = Some(pic))
-    }
-    pub fn new_profile(&mut self) { self.run(crate::keys::Cmd::NewSpace) }
-    pub fn own_profile(&mut self, id: u32) { if self.spaces.iter().any(|s| s.id == id && s.profile.is_empty()) { self.space_profile(id) } }
-    pub fn remove_profile(&mut self, id: u32) { self.delete_space(id) }
-    pub fn removal_text(&self, id: u32) -> Option<String> {
-        self.spaces.iter().skip(1).find(|s| s.id == id).map(|s| format!("Remove {} and close its tabs?", s.name))
     }
 }

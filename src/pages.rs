@@ -116,11 +116,11 @@ pub fn message(tab: u32, text: &str) {
             reply(tab, id, r.map(|_| with(|a| everything(a)).unwrap_or_default()));
         }
         "bookmarks.importFile" => reply(tab, id, match win::pick(hwnd, false, Some(("Bookmarks", "*.html;*.htm"))) {
-            Some(p) => std::fs::read(p).map_err(|e| e.to_string()).map(|x| with(|a| { let n = a.bookmarks.import_html(&String::from_utf8_lossy(&x)); a.marks_changed(); json!({"added": n}) }).unwrap_or_default()),
+            Some(p) => std::fs::read(p).map_err(|e| e.to_string()).map(|x| with(|a| { let n = a.own_of_mut(tab).bookmarks.import_html(&String::from_utf8_lossy(&x)); a.marks_changed(); json!({"added": n}) }).unwrap_or_default()),
             None => Ok(json!({"added": 0})),
         }),
         "bookmarks.export" => {
-            let html = with(|a| a.bookmarks.export_html()).unwrap_or_default();
+            let html = with(|a| a.own_of_mut(tab).bookmarks.export_html()).unwrap_or_default();
             reply(tab, id, match win::save_as(hwnd, "Bookmarks.html") { Some(p) => std::fs::write(&p, html).map(|_| json!({"path": p})).map_err(|e| e.to_string()), None => Ok(json!({"path": ""})) });
         }
         "extensions.addFolder" => match win::pick(hwnd, true, None) {
@@ -139,7 +139,12 @@ pub fn message(tab: u32, text: &str) {
 fn answer(a: &mut App, tab: u32, verb: &str, m: &Value) -> Answer {
     let url = t(m, "url");
     Ok(match verb {
-        "settings.get" => everything(a),
+        "settings.get" => {
+            let mut v = everything(a);
+            // Clearing is for the profile the page is in, which it says when there are several.
+            if a.spaces.len() > 1 { v["profile"] = json!(a.tabs.get(&tab).and_then(|t| a.spaces.iter().find(|s| s.id == t.space)).map(|s| s.name.clone())) }
+            v
+        }
         "settings.set" => {
             let k = settings::find(t(m, "key")).ok_or("No such setting")?;
             if settings::set(k, &m["value"])? { a.save_settings(); a.changed(k); }
@@ -158,26 +163,26 @@ fn answer(a: &mut App, tab: u32, verb: &str, m: &Value) -> Answer {
         "open" => { if !address::is_http(url) && !url.starts_with("file:") { return Err("Not an address".into()); } a.open_from(tab, url, m["front"].as_bool().unwrap_or(true)); json!({}) }
         "history.list" => {
             let skip = m["skip"].as_u64().unwrap_or(0) as usize;
-            let mut rows = a.history.search(t(m, "q"), 101, skip);
+            let mut rows = a.own_of_mut(tab).history.search(t(m, "q"), 101, skip);
             let more = rows.len() > 100;
             rows.truncate(100);
             json!({"rows": rows.iter().map(|e| json!({"url": e.url, "title": e.title, "last": e.last, "visits": e.visits})).collect::<Vec<_>>(), "more": more})
         }
-        "history.remove" => { a.history.remove(url); a.refresh_top(); json!({}) }
-        "bookmarks.list" => json!({"rows": a.bookmarks.list.iter().map(|b| json!({"url": b.url, "title": b.title, "folder": b.folder, "added": b.added})).collect::<Vec<_>>()}),
+        "history.remove" => { a.own_of_mut(tab).history.remove(url); a.refresh_top(); json!({}) }
+        "bookmarks.list" => json!({"rows": a.own_of_mut(tab).bookmarks.list.iter().map(|b| json!({"url": b.url, "title": b.title, "folder": b.folder, "added": b.added})).collect::<Vec<_>>()}),
         "bookmarks.save" => {
             let to = address::url_from(url).ok_or("That isn't an address")?;
             let (title, folder) = (t(m, "title"), t(m, "folder"));
-            let ok = match m["old"].as_str() { Some(old) => a.bookmarks.update(old, &to, title, folder), None => a.bookmarks.add(&to, title, folder, app::now()) };
+            let ok = match m["old"].as_str() { Some(old) => a.own_of_mut(tab).bookmarks.update(old, &to, title, folder), None => a.own_of_mut(tab).bookmarks.add(&to, title, folder, app::now()) };
             if !ok { return Err("That address is bookmarked already".into()); }
             a.marks_changed();
             json!({})
         }
-        "bookmarks.remove" => { a.bookmarks.remove(url); a.marks_changed(); json!({}) }
+        "bookmarks.remove" => { a.own_of_mut(tab).bookmarks.remove(url); a.marks_changed(); json!({}) }
         "bookmarks.browsers" => json!({"rows": bookmarks::installed_browsers().iter().enumerate().map(|(i, (n, _))| json!({"name": n, "index": i})).collect::<Vec<_>>()}),
         "bookmarks.importBrowser" => {
             let (_, p) = bookmarks::installed_browsers().into_iter().nth(m["index"].as_u64().unwrap_or(u64::MAX) as usize).ok_or("That browser isn't there any more")?;
-            let n = a.bookmarks.import_chromium(&std::fs::read(p).map_err(|e| e.to_string())?);
+            let n = a.own_of_mut(tab).bookmarks.import_chromium(&std::fs::read(p).map_err(|e| e.to_string())?);
             a.marks_changed();
             json!({"added": n})
         }
@@ -204,10 +209,17 @@ fn answer(a: &mut App, tab: u32, verb: &str, m: &Value) -> Answer {
 fn clear(a: &mut App, tab: u32, id: Value, m: &Value) {
     let what: Vec<&str> = m["what"].as_array().map(|x| x.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
     let since = match t(m, "since") { "hour" => Some(3600), "day" => Some(86400), "week" => Some(7 * 86400), "all" => None, _ => return reply(tab, id, Err("Since when?".into())) }.map(|s| app::now().saturating_sub(s));
-    if what.contains(&"history") { a.history.clear(since); a.refresh_top(); if since.is_none() { a.closed.clear() } }
+    // This profile's only: the others have their own, and their own page to clear it from.
+    let key = a.key_of(tab);
+    if what.contains(&"history") {
+        a.own_of_mut(tab).history.clear(since);
+        a.refresh_top();
+        if since.is_none() { a.forget_closed(&key) }
+    }
     if what.contains(&"downloads") { match since { Some(s) => { a.downloads.list.retain(|x| x.when < s || x.state == "running" || x.state == "paused"); a.downloads.save() } None => a.downloads.clear() } }
-    // One page of each profile is enough to reach all its data.
-    let live = a.live_profiles();
+    // One page of a profile is enough to reach all its data.
+    let profile = a.profile_of(tab);
+    let live: Vec<u32> = a.live_profiles().into_iter().filter(|t| a.profile_of(*t) == profile).collect();
     let left = std::rc::Rc::new(std::cell::Cell::new(live.len()));
     let mut asked = 0;
     for p in &live {

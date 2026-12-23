@@ -24,6 +24,7 @@ mod pages;
 mod panel;
 mod popup;
 mod preview;
+mod profiles;
 mod settings;
 mod shield;
 mod sites;

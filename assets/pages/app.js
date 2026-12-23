@@ -158,6 +158,7 @@ const settingsPage = () => {
   document.title = 'Settings';
 
   function take(s) {
+    s.profile ??= S?.profile;
     S = s;
     defs = new Map(s.settings.map(d => [d.key, d]));
     cmds = new Map(s.keys.map(c => [c.id, c]));
@@ -373,6 +374,7 @@ const settingsPage = () => {
       });
       return [h('div', { class: 'checks' }, kinds.map(([, t, , more], i) => h('label', {}, boxes[i], h('span', {}, t, more && h('span', { class: 'quiet small' }, ' · ' + more))))),
         h('div', { class: 'acts' }, since, go),
+        ...(S.profile ? [h('p', { class: 'quiet small' }, `Clears the profile “${S.profile}” only. Each profile has its own history, cookies and passwords; the list of downloads is shared.`)] : []),
         h('p', { class: 'quiet small' }, 'To clear things each time you quit, see ', h('a', { href: '#key=privacy.exitHistory' }, 'What is kept'), '.')];
     },
     advanced: () => {

@@ -1,17 +1,12 @@
 //! Bookmarks: a flat list, each with the folder it sits in ("Work/Tools").
 
 use crate::address;
-use crate::store;
+use crate::{profiles, store};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-const FILE: &str = "bookmarks.json";
-#[cfg(not(test))]
-fn file() -> &'static str { FILE }
-#[cfg(test)]
-fn file() -> String { store::test_name(FILE) }
 /// Stands in for a slash inside a folder's own name, since ours split folders.
 const SLASH: char = '\u{2215}';
 const DEEPEST: usize = 32;
@@ -29,7 +24,11 @@ pub struct Bookmark {
 }
 
 #[derive(Default)]
-pub struct Bookmarks { pub list: Vec<Bookmark> }
+pub struct Bookmarks {
+    pub list: Vec<Bookmark>,
+    /// "" for a list that was never read, which is never written either.
+    file: String,
+}
 
 /// `https://a.com` and `https://a.com/` are one page.
 fn same(url: &str) -> &str {
@@ -46,10 +45,21 @@ fn within(parent: &str, name: &str) -> String {
 }
 
 impl Bookmarks {
-    pub fn load() -> Bookmarks { Bookmarks { list: read_or_keep(&file()) } }
+    /// The bookmarks of the first profile, which is "", or of another.
+    pub fn load(profile: &str) -> Bookmarks {
+        let mut b = Bookmarks { list: vec![], file: profiles::file("bookmarks", "json", profile).unwrap_or_default() };
+        if !b.file.is_empty() { b.list = read_or_keep(&b.file()); }
+        b
+    }
+    #[cfg(not(test))]
+    fn file(&self) -> &str { &self.file }
+    /// A file of the running test's own.
+    #[cfg(test)]
+    fn file(&self) -> String { store::test_name(if self.file.is_empty() { "bookmarks.json" } else { &self.file }) }
 
     pub fn save(&self) {
-        if let Ok(b) = serde_json::to_vec(&self.list) { store::write(&file(), b); }
+        if self.file.is_empty() && !cfg!(test) { return; }
+        if let Ok(b) = serde_json::to_vec(&self.list) { store::write(&self.file(), b); }
     }
 
     fn position(&self, url: &str) -> Option<usize> { let u = same(url); self.list.iter().position(|b| same(&b.url) == u) }
@@ -342,6 +352,17 @@ mod tests {
     fn row(b: &Bookmark) -> (&str, &str, &str, u64) { (&b.title, &b.url, &b.folder, b.added) }
 
     #[test]
+    fn profiles_stay_apart() {
+        store::test_init();
+        let (mut a, mut b) = (Bookmarks::load(""), Bookmarks::load("P2"));
+        assert!(a.add("https://a.com/", "", "", 1) && b.add("https://b.com/", "", "", 1));
+        assert_eq!(Bookmarks::load("").list, a.list);
+        assert_eq!(Bookmarks::load("P2").list, b.list);
+        assert_ne!(a.list, b.list);
+        assert!(Bookmarks::load("../P2").file.is_empty() && Bookmarks::load("../P2").list.is_empty());
+    }
+
+    #[test]
     fn changing_and_reading_back() {
         store::test_init();
         let mut b = Bookmarks::default();
@@ -353,17 +374,17 @@ mod tests {
         assert_eq!(row(&b.list[1]), ("b.com/x/", "https://b.com/x/", "Work/Tools", 6));
         assert!(!b.update("https://a.com/", "https://b.com/x/", "", ""));
         assert!(b.update("https://a.com/", "https://c.com/", "C", "Work"));
-        assert_eq!(Bookmarks::load().list, b.list);
+        assert_eq!(Bookmarks::load("").list, b.list);
         assert!(!b.toggle("https://c.com", "", 8));
-        assert_eq!(Bookmarks::load().list.len(), 1);
-        store::write(&file(), b"{oops".to_vec());
-        assert!(Bookmarks::load().list.is_empty());
-        assert_eq!(store::read(&(file() + ".damaged")).unwrap(), b"{oops");
+        assert_eq!(Bookmarks::load("").list.len(), 1);
+        store::write(&b.file(), b"{oops".to_vec());
+        assert!(Bookmarks::load("").list.is_empty());
+        assert_eq!(store::read(&(b.file() + ".damaged")).unwrap(), b"{oops");
     }
     #[test]
     fn html_there_and_back() {
         let made = [("https://a.com/?a=1&b=2", "A <b> & \"q\" 'é' &amp;", "", 1), ("https://b.com/", "B", "Work", 2), ("https://c.com/", "C", "Work/Deep∕er", 3), ("https://d.com/", "D", "Fun", 4)];
-        let a = Bookmarks { list: made.iter().map(|m| Bookmark { url: m.0.into(), title: m.1.into(), folder: m.2.into(), added: m.3 }).collect() };
+        let a = Bookmarks { list: made.iter().map(|m| Bookmark { url: m.0.into(), title: m.1.into(), folder: m.2.into(), added: m.3 }).collect(), ..Default::default() };
         let html = a.export_html();
         assert!(html.contains("<H3>Deep/er</H3>"));
         let mut b = Bookmarks::default();
