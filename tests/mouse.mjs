@@ -80,7 +80,7 @@ const [w, h, l, t] = await point.size();
 console.log(`     window ${w} x ${h} at ${l}, ${t}`);
 const press = async (x, y, alt) => { await point.move(l + x, t + y); await sleep(150); await point.click(alt); };
 const row = i => 36 + 14 + 31 * i, bar = 18;
-const AT = { back: [22, bar], forward: [50, bar], reload: [78, bar], address: [(208 + w) / 2 | 0, bar], settings: [22, h - 22], downloads: [50, h - 22], max: [w - 63, bar], min: [w - 105, bar] };
+const AT = { back: [50, bar], forward: [78, bar], reload: [106, bar], address: [(208 + w) / 2 | 0, bar], settings: [22, h - 22], downloads: [50, h - 22], max: [w - 63, bar], min: [w - 105, bar] };
 
 for (const count of [1, 8]) {
   const n = `with ${count} tab${count > 1 ? 's' : ''}: `, last = 'a' + (count - 1);
