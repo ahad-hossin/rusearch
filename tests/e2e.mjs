@@ -58,7 +58,7 @@ async function js(p, expression) {
   w.close();
   return m.result?.result?.value ?? m;
 }
-const ask = m => js('invalid/settings', `new Promise(r => { const id = 'e' + Math.random(); const f = e => { if (e.data.id === id) { chrome.webview.removeEventListener('message', f); r(e.data); } };
+const ask = m => js('app/settings', `new Promise(r => { const id = 'e' + Math.random(); const f = e => { if (e.data.id === id) { chrome.webview.removeEventListener('message', f); r(e.data); } };
   chrome.webview.addEventListener('message', f); chrome.webview.postMessage({ ...${JSON.stringify(m)}, id }); })`);
 const tabs = () => { try { return JSON.parse(fs.readFileSync(path.join(D, 'session.json'), 'utf8')).wins.flatMap(w => w.tabs.map(t => t.url)); } catch { return []; } };
 const seen = p => js(p, 'document.visibilityState');
@@ -74,7 +74,7 @@ ok('the one behind is hidden', await wait(async () => await seen('/one') === 'hi
 await run('tabs.previous');
 ok('changes tab', await wait(async () => await seen('/one') === 'visible'));
 await run('yours.settings');
-ok('settings open', await page('invalid/settings'));
+ok('settings open', await page('app/settings'));
 await sleep(500);
 let r = await ask({ do: 'settings.get' });
 const all = r.ok?.settings ?? [];

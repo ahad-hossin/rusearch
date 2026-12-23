@@ -20,7 +20,16 @@ use windows::Win32::System::Com::IStream;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 
-pub const ORIGIN: &str = "https://search.invalid/";
+/// Where our own pages are. A scheme of our own, because an extension let into every site is let into any https address.
+const ORIGIN: &str = "rusearch://app/";
+/// An engine before 110 has no such schemes, and one might refuse ours: then the pages are where they were, and as open to extensions.
+pub fn origin() -> &'static str { if OLD.get() { address::WAS } else { ORIGIN } }
+/// What follows the origin in an address of ours.
+pub fn own(url: &str) -> Option<&str> { url.strip_prefix(origin()) }
+/// search://name as Chromium knows it.
+pub fn real(url: &str) -> String {
+    match url.strip_prefix("search://").or_else(|| url.strip_prefix(ORIGIN)) { Some(n) => format!("{}{}", origin(), n.trim_end_matches('/')), None => url.to_string() }
+}
 
 pub struct View {
     pub ctl: ICoreWebView2Controller,
@@ -42,6 +51,8 @@ pub struct View {
     /// Scripts Chromium hasn't confirmed yet. A page started before that may come without them.
     pub coming: Cell<u32>,
     pub begun: bool,
+    /// Where this program last sent it, up to any #.
+    want: Rc<RefCell<String>>,
 }
 
 pub type NewWindow = (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral);
@@ -51,6 +62,7 @@ thread_local! {
     /// The tab whose Settings page is listening for a new shortcut.
     pub static RECORDING: Cell<u32> = const { Cell::new(0) };
     static STARTING: Cell<bool> = const { Cell::new(false) };
+    static OLD: Cell<bool> = const { Cell::new(false) };
     pub static BLOCKER: RefCell<Rc<shield::Blocker>> = RefCell::new(Rc::new(shield::Blocker::default()));
     /// Hosts that answered http only, for this run.
     pub static PLAIN: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -118,6 +130,13 @@ pub fn start(data: &std::path::Path) {
         o.set_are_browser_extensions_enabled(b(K::EXTENSIONS));
         o.set_enable_tracking_prevention(!is(K::TRACKING, "none"));
         o.set_target_compatible_browser_version("100.0.1185.0".into());
+        if !OLD.get() {
+            let own = CoreWebView2CustomSchemeRegistration::new("rusearch".into());
+            own.set_treat_as_secure(true);
+            own.set_has_authority_component(true);
+            own.set_allowed_origins(vec![ORIGIN.trim_end_matches('/').into()]);
+            o.set_scheme_registrations(vec![Some(own.into())]);
+        }
         if is(K::SCROLLBAR, "overlay") { o.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY); }
         let channel = match &*s(K::CHANNEL) {
             "beta" => COREWEBVIEW2_RELEASE_CHANNELS_BETA,
@@ -132,6 +151,11 @@ pub fn start(data: &std::path::Path) {
         let folder = s(K::RUNTIME);
         let folder = if folder.is_empty() { HSTRING::new() } else { h(&folder) };
         trace!("asks for Chromium");
+        // Once more without the scheme, in case that is what it wouldn't take.
+        fn failed(data: std::path::PathBuf, why: String) {
+            if OLD.replace(!OLD.get()) { post(move |a| a.engine_failed(why)) } else { app::later(move || start(&data)) }
+        }
+        let folder_of = data.to_path_buf();
         let r = CreateCoreWebView2EnvironmentWithOptions(&folder, &h(&data.to_string_lossy()), &o,
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|r, env| {
                 trace!("has Chromium: {r:?}");
@@ -139,15 +163,16 @@ pub fn start(data: &std::path::Path) {
                 match (r, env) {
                     (Ok(()), Some(env)) => {
                         ENV.set(Some(env));
+                        if crate::blocker::major() < 110 { OLD.set(true) }
                         post(App::engine_up);
                     }
-                    (r, _) => post(move |a| a.engine_failed(r.err().map(|e| e.to_string()).unwrap_or_default())),
+                    (r, _) => failed(folder_of, r.err().map(|e| e.to_string()).unwrap_or_default()),
                 }
                 Ok(())
             })));
         if let Err(e) = r {
             STARTING.set(false);
-            post(move |a| a.engine_failed(e.to_string()));
+            failed(data.to_path_buf(), e.to_string());
         }
     }
 }
@@ -238,7 +263,7 @@ pub fn key_action(vk: u16) -> Option<Box<dyn FnOnce(&mut App)>> {
 impl View {
     pub fn new(tab: u32, ctl: ICoreWebView2Controller, host: HWND, private: bool) -> Result<View> {
         let web = unsafe { ctl.CoreWebView2()? };
-        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), bare: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false };
+        let mut v = View { ctl, web, host, tab, at: Cell::new((RECT::default(), 0)), shown: false, frozen: false, soft: private || !b(K::EXTENSIONS), bare: private || !b(K::EXTENSIONS), scripts: vec![], round: 0, coming: Cell::new(0), begun: false, filtered: false, want: Rc::default() };
         v.apply();
         v.listen(tab, private)?;
         Ok(v)
@@ -253,7 +278,7 @@ impl View {
         unsafe {
             let _: Result<()> = (|| {
                 let st = self.web.Settings()?;
-                st.SetIsScriptEnabled(b(K::JS) || self.url().starts_with(ORIGIN))?;
+                st.SetIsScriptEnabled(b(K::JS) || own(&self.url()).is_some())?;
                 st.SetIsStatusBarEnabled(b(K::STATUS))?;
                 st.SetAreDevToolsEnabled(b(K::DEVTOOLS))?;
                 st.SetAreDefaultContextMenusEnabled(b(K::CTX_MENU))?;
@@ -300,9 +325,17 @@ impl View {
             ($on:expr, $add:ident, $handler:ident, $f:expr) => { $on.$add(&$handler::create(Box::new($f)), &mut token)? };
         }
         unsafe {
-            on!(web, add_NavigationStarting, NavigationStartingEventHandler, move |_, a| {
+            let want = self.want.clone();
+            on!(web, add_NavigationStarting, NavigationStartingEventHandler, move |w, a| {
                 let Some(a) = a else { return Ok(()) };
                 let url = text(|p| a.Uri(p));
+                // Our pages are gone to by this program, from one another and by going back: never because a page or an extension says so.
+                let asked = want.take();
+                if own(&url).is_some() && asked != url.split('#').next().unwrap_or("") && !w.is_some_and(|w| own(&text(|p| w.Source(p))).is_some()) {
+                    let mut kind = COREWEBVIEW2_NAVIGATION_KIND_NEW_DOCUMENT;
+                    if let Ok(a) = a.cast::<ICoreWebView2NavigationStartingEventArgs3>() { a.NavigationKind(&mut kind)?; }
+                    if kind != COREWEBVIEW2_NAVIGATION_KIND_BACK_OR_FORWARD { return a.SetCancel(true); }
+                }
                 let redirected = flag(|p| a.IsRedirected(p));
                 let posting = a.RequestHeaders().map(|r| flag(|p| r.Contains(&h("Content-Type"), p))).unwrap_or(false);
                 if !redirected && !posting {
@@ -363,6 +396,8 @@ impl View {
                 let Some(a) = a else { return Ok(()) };
                 if b(K::POPUPS_BLOCK) && !flag(|p| a.IsUserInitiated(p)) { return a.SetHandled(true); }
                 let url = text(|p| a.Uri(p));
+                // Not even for a page of ours: a tab an extension makes comes by here as if the page in front had asked, and you had clicked.
+                if own(&url).is_some() { return a.SetHandled(true); }
                 if let (Some(w), Some(to)) = (w, address::host(&url)) {
                     let page = text(|p| w.Source(p));
                     if address::host(&page).is_some_and(|from| BLOCKER.with_borrow(|x| x.popup(to, from))) { return a.SetHandled(true); }
@@ -428,7 +463,7 @@ impl View {
             });
             on!(web, add_WebMessageReceived, WebMessageReceivedEventHandler, move |w, a| {
                 let Some(a) = a else { return Ok(()) };
-                let ours = text(|p| a.Source(p)).starts_with(ORIGIN);
+                let ours = own(&text(|p| a.Source(p))).is_some();
                 let json = text(|p| a.WebMessageAsJson(p));
                 if json.len() > 8 << 20 { return Ok(()); }
                 if !ours && json.starts_with("{\"shield\"") {
@@ -443,12 +478,16 @@ impl View {
                 if ours { app::later(move || pages::message(tab, &json)); } else { post(move |a| a.picker_said(tab, &json)); }
                 Ok(())
             });
-            web.AddWebResourceRequestedFilter(&h("https://search.invalid/*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+            web.AddWebResourceRequestedFilter(&h(&format!("{}*", origin())), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
             on!(web, add_WebResourceRequested, WebResourceRequestedEventHandler, move |w, a| {
                 let (Some(w), Some(a), Some(env)) = (w, a, env()) else { return Ok(()) };
                 let r = a.Request()?;
                 let url = text(|p| r.Uri(p));
-                if let Some(path) = url.strip_prefix(ORIGIN) {
+                if let Some(path) = own(&url) {
+                    let mut kind = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    a.ResourceContext(&mut kind)?;
+                    // A page that isn't ours gets no part of one, and no answer. The pages themselves are kept from it where they start.
+                    if kind != COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && own(&text(|p| w.Source(p))).is_none() { return Ok(()); }
                     let path = path.split(['?', '#']).next().unwrap_or("");
                     let (code, kind, body) = pages::file(path);
                     let head = format!("Content-Type: {kind}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n\
@@ -533,7 +572,7 @@ impl View {
     }
 
     pub fn url(&self) -> String { text(|p| unsafe { self.web.Source(p) }) }
-    pub fn go(&self, url: &str) -> bool { unsafe { self.web.Navigate(&h(url)).is_ok() } }
+    pub fn go(&self, url: &str) -> bool { self.want.replace(url.split('#').next().unwrap_or("").into()); unsafe { self.web.Navigate(&h(url)).is_ok() } }
     pub fn can(&self, back: bool) -> bool { flag(|p| unsafe { if back { self.web.CanGoBack(p) } else { self.web.CanGoForward(p) } }) }
 
     pub fn script(&self, js: &str) {
@@ -658,7 +697,8 @@ fn menu(tab: u32, a: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<()> 
             at += 1;
             Ok(())
         };
-        if flag(|p| t.HasLinkUri(p)) {
+        // A link to a page of ours, on a page that isn't, opens nothing.
+        if flag(|p| t.HasLinkUri(p)) && (own(&text(|p| t.LinkUri(p))).is_none() || own(&text(|p| t.PageUri(p))).is_some()) {
             let url = text(|p| t.LinkUri(p));
             let (u1, u2, u3, u4) = (url.clone(), url.clone(), url.clone(), url);
             let mut at = POINT::default();
@@ -681,5 +721,22 @@ fn menu(tab: u32, a: &ICoreWebView2ContextMenuRequestedEventArgs) -> Result<()> 
         }
         let line = env.CreateContextMenuItem(&h(""), None::<&IStream>, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)?;
         items.InsertValueAtIndex(at, &line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn our_pages_have_one_address_and_the_old_one_is_no_longer_it() {
+        assert_eq!((real("search://settings/"), real("search://history#x"), real("rusearch://app/sites")), ("rusearch://app/settings".into(), "rusearch://app/history#x".into(), "rusearch://app/sites".into()));
+        assert_eq!((own("rusearch://app/settings#clear-data"), own("https://search.invalid/settings"), own("rusearch://apps/x"), own("search://settings")), (Some("settings#clear-data"), None, None, None));
+        // Only what is read from our own files is taken for one of ours, and nothing asked of a page afterwards.
+        assert_eq!((real("https://search.invalid/settings"), real(&address::moved("https://search.invalid/settings"))), ("https://search.invalid/settings".into(), "rusearch://app/settings".into()));
+        assert_eq!((address::moved("https://search.invalid/"), address::moved("http://search.invalid/x"), address::moved("https://search.invalid.evil.com/x")), ("search://".into(), "http://search.invalid/x".into(), "https://search.invalid.evil.com/x".into()));
+        // An engine too old for the scheme: everything is where it was.
+        OLD.set(true);
+        assert_eq!((real("search://settings"), real("rusearch://app/history"), own("https://search.invalid/sites"), own("rusearch://app/sites")), ("https://search.invalid/settings".into(), "https://search.invalid/history".into(), Some("sites"), None));
     }
 }

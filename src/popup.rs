@@ -122,7 +122,7 @@ impl App {
         let (opener, own) = (p.opener, url.starts_with(&format!("chrome-extension://{}/", p.ext)));
         self.popup_close();
         // Its own pages and the web. Not Rusearch's pages: it is trusted no more than a site is.
-        if own || address::is_http(&url) && address::host(&url) != address::host(web::ORIGIN) { self.open_from(opener, &url, true); }
+        if own || address::is_http(&url) && web::own(&url).is_none() { self.open_from(opener, &url, true); }
     }
     fn popup_ready(&mut self, wnd: isize) {
         if let Some(p) = self.popup.as_mut().filter(|p| p.wnd == wnd) { p.ready = true; self.popup_measure(wnd) }

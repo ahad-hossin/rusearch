@@ -92,7 +92,7 @@ impl App {
         }).collect::<Vec<_>>();
         trace!("extensions: {:?}", list.iter().map(|e| (&e.name, e.enabled, &e.popup, e.icon.is_some())).collect::<Vec<_>>());
         self.exts.insert(profile, list);
-        if !self.from_page { for v in self.tabs.values().filter(|t| t.url.starts_with("https://search.invalid/extensions")).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"extensions\"}") } }
+        if !self.from_page { for v in self.tabs.values().filter(|t| web::own(&t.url).is_some_and(|n| n.starts_with("extensions"))).filter_map(|t| t.view.as_ref()) { v.send("{\"push\":\"extensions\"}") } }
         for h in self.wins.iter().map(|w| w.id).collect::<Vec<_>>() { self.place(h); self.repaint(h) }
     }
     /// What a window's toolbar has to offer. None in a private tab and in a page's own small window.

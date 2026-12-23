@@ -83,8 +83,8 @@ for (const permissions of [['tabs'], []]) {
   ok('so is a window it opens', await page('/opened') && await gone(), (await pages()).map(t => t.url));
   await open(); await js('popup.html', `document.getElementById('link').click(), 1`);
   ok('and a link to a new one', await page('/linked') && await gone(), (await pages()).map(t => t.url));
-  await open(); await js('popup.html', `location.href = 'https://search.invalid/settings', 1`);
-  ok("it can't open Rusearch's own pages", await gone() && !(await pages()).some(t => t.url.includes('search.invalid')), (await pages()).map(t => t.url));
+  await open(); await js('popup.html', `location.href = 'rusearch://app/settings', 1`);
+  ok("it can't open Rusearch's own pages", await gone() && !(await pages()).some(t => t.url.includes('rusearch://')), (await pages()).map(t => t.url));
   const before = (await pages()).length;
   ok('it opens again', await open());
   await js('popup.html', 'window.close(), 1');

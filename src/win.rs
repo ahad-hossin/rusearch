@@ -461,7 +461,7 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
         let mut x = r.l + 10.0 * z;
         if small || !is(K::GLYPH, "none") {
             if tab.private { c.icon(Icon::Private, gr, p.accent, 1.3 * z) }
-            else if tab.url.starts_with(web::ORIGIN) { c.icon(own_icon(&tab.url), gr, col, 1.3 * z) }
+            else if web::own(&tab.url).is_some() { c.icon(own_icon(&tab.url), gr, col, 1.3 * z) }
             else if let Some(i) = icons.get(&t) { c.image(i, gr, alpha) }
             else if tab.url.is_empty() { c.icon(Icon::Search, gr, col, 1.3 * z) }
             else { letter(c, &a.label(tab), &tab.url, gr, col, &p, z) }
@@ -613,11 +613,11 @@ fn letter(c: &Canvas, label: &str, url: &str, r: Rect, col: u32, p: &Palette, z:
     c.letter(&ch, r, &Style { size: r.h() * 0.62, color: col, weight: 600, align: Align::Center, ellipsis: false });
 }
 fn own_icon(url: &str) -> Icon {
-    match url.trim_start_matches(web::ORIGIN).split('#').next().unwrap_or("") { "history" => Icon::History, "bookmarks" => Icon::Bookmark, "downloads" => Icon::Download, "extensions" => Icon::Puzzle, _ => Icon::Settings }
+    match web::own(url).unwrap_or(url).split('#').next().unwrap_or("") { "history" => Icon::History, "bookmarks" => Icon::Bookmark, "downloads" => Icon::Download, "extensions" => Icon::Puzzle, _ => Icon::Settings }
 }
 fn address_text(a: &App, t: &Tab) -> (String, Icon) {
     if t.url.is_empty() { return ("Search or type an address".into(), if t.private { Icon::Private } else { Icon::Search }); }
-    if let Some(n) = t.url.strip_prefix(web::ORIGIN) { return (format!("search://{n}"), own_icon(&t.url)); }
+    if let Some(n) = web::own(&t.url) { return (format!("search://{n}"), own_icon(&t.url)); }
     let icon = if t.private { Icon::Private } else if t.url.starts_with("https:") { Icon::Lock } else { Icon::Unlocked };
     let text = match &*s(K::ADDRESS_SHOWS) { "full" => t.url.clone(), "title" => a.label(t), _ => address::site(&t.url).unwrap_or_else(|| address::pretty(&t.url)) };
     (text, icon)
@@ -1019,7 +1019,7 @@ fn menu_text(t: &str) -> String {
 }
 /// Opens a bookmark as the bookmarks page does: web addresses, files and our own pages, nothing else.
 fn open_mark(a: &mut App, h: isize, url: &str, behind: bool) {
-    let url = &match url.strip_prefix("search://") { Some(n) => format!("{}{n}", web::ORIGIN), None if address::is_http(url) || url.starts_with("file:") => url.to_string(), None => return };
+    let url = &match url.strip_prefix("search://") { Some(_) => web::real(url), None if address::is_http(url) || url.starts_with("file:") => url.to_string(), None => return };
     match a.active(h) {
         Some(t) if behind => { a.open_from(t, url, false); }
         Some(t) => { a.close_panel(); a.go(t, url) }
