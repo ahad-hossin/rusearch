@@ -67,7 +67,7 @@ let first = launch(W + 'one');
 let gone = new Promise(r => first.on('exit', r));
 ok('an older session opens', await wait(() => page('/one'), 30000));
 ok('a profile from before, with sign-ins of its own, is given the bookmarks and history it used to show', await wait(() => json('bookmarks.Space4.json')?.[0]?.url === 'https://old.example/' && read('history.Space4.log').includes('https://old.example/')) && !fs.existsSync(at('bookmarks.P2.json')), fs.readdirSync(D));
-await js('/one', "document.cookie = 'who=first; max-age=9999'; 1");
+ok('signed in there', await wait(async () => await js('/one', "document.readyState === 'complete' && (document.cookie = 'who=first; max-age=9999', document.cookie)") === 'who=first'));
 await run('yours.bookmark');
 ok('a bookmark goes beside the ones that were there', await wait(() => { const b = json('bookmarks.json'); return b?.length === 2 && b[0].url === 'https://old.example/' && b[1].url === W + 'one'; }), read('bookmarks.json'));
 ok('and a visit beside the old ones', await wait(() => read('history.log').includes(W + 'one')) && read('history.log').includes('https://old.example/'), read('history.log'));
