@@ -86,6 +86,7 @@ With Rust (MSVC) and the Windows SDK:
     node tests/e2e.mjs target/release/rusearch.exe
     node tests/popup.mjs target/release/rusearch.exe
     node tests/profiles.mjs target/release/rusearch.exe
+    node tests/scheme.mjs target/release/rusearch.exe
 
 ## Licence
 
