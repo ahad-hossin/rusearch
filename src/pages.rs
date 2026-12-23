@@ -50,8 +50,9 @@ fn text_of() -> String {
 }
 fn everything(a: &App) -> Value {
     let live = a.tabs.values().filter(|t| t.view.is_some()).count();
+    let (mb, by) = memory();
     json!({ "notes": notes(a), "settings": settings::schema(), "keys": keys::schema(), "restart": a.needs_restart, "version": env!("CARGO_PKG_VERSION"), "engine": format!("Chromium {}", web::version()),
-        "about": { "tabs": a.tabs.len(), "live": live, "memoryMB": memory() } })
+        "about": { "tabs": a.tabs.len(), "live": live, "memoryMB": mb, "memoryBy": by } })
 }
 /// What there is to say about a setting as things are.
 fn notes(a: &App) -> Value {
@@ -68,28 +69,45 @@ fn notes(a: &App) -> Value {
     }
     m.into()
 }
-/// Private memory of this process and every Chromium process it runs.
-pub fn memory() -> u64 {
+/// What Chromium calls a kind of process, in the word the page knows.
+fn kind(k: COREWEBVIEW2_PROCESS_KIND) -> &'static str {
+    match k { COREWEBVIEW2_PROCESS_KIND_BROWSER => "browser", COREWEBVIEW2_PROCESS_KIND_GPU => "gpu", COREWEBVIEW2_PROCESS_KIND_RENDERER => "renderer", COREWEBVIEW2_PROCESS_KIND_UTILITY => "utility", _ => "other" }
+}
+/// Bytes of each process added up by kind, in MB, in the order the page shows them. A kind with no process is left out.
+fn by_kind(rows: &[(&str, u64)]) -> Vec<Value> {
+    ["own", "browser", "gpu", "renderer", "utility", "other"].iter().filter_map(|k| {
+        let of: Vec<u64> = rows.iter().filter(|r| r.0 == *k).map(|r| r.1).collect();
+        (!of.is_empty()).then(|| json!({"kind": k, "mb": of.iter().sum::<u64>() >> 20, "n": of.len()}))
+    }).collect()
+}
+/// Private memory of this process and every Chromium process it runs, in MB: all of it, then by kind of process.
+pub fn memory() -> (u64, Vec<Value>) {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::ProcessStatus::*;
     use windows::Win32::System::Threading::*;
-    let mut ids = vec![std::process::id()];
+    let mut ids = vec![(std::process::id(), "own")];
     unsafe {
         if let Some(Ok(e)) = web::env().map(|e| e.cast::<ICoreWebView2Environment8>()) {
             if let Ok(l) = e.GetProcessInfos() {
                 let mut n = 0;
                 let _ = l.Count(&mut n);
-                for i in 0..n { if let Ok(p) = l.GetValueAtIndex(i) { let mut id = 0; if p.ProcessId(&mut id).is_ok() { ids.push(id as u32) } } }
+                for i in 0..n { if let Ok(p) = l.GetValueAtIndex(i) {
+                    let mut id = 0;
+                    // A kind that can't be read starts as Chromium's own, which it may not be.
+                    let mut k = COREWEBVIEW2_PROCESS_KIND::default();
+                    if p.ProcessId(&mut id).is_ok() { ids.push((id as u32, if p.Kind(&mut k).is_ok() { kind(k) } else { "other" })) }
+                } }
             }
         }
-        ids.iter().filter_map(|id| {
+        let rows: Vec<(&str, u64)> = ids.iter().filter_map(|(id, k)| {
             let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *id).ok()?;
             let mut c = PROCESS_MEMORY_COUNTERS_EX::default();
             let ok = GetProcessMemoryInfo(p, &mut c as *mut _ as *mut PROCESS_MEMORY_COUNTERS, size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32).is_ok();
             let _ = CloseHandle(p);
             // Wine leaves the private figure empty.
-            ok.then_some(if c.PrivateUsage > 0 { c.PrivateUsage } else { c.WorkingSetSize } as u64)
-        }).sum::<u64>() >> 20
+            ok.then_some((*k, if c.PrivateUsage > 0 { c.PrivateUsage } else { c.WorkingSetSize } as u64))
+        }).collect();
+        (rows.iter().map(|r| r.1).sum::<u64>() >> 20, by_kind(&rows))
     }
 }
 
@@ -312,4 +330,16 @@ fn become_default() -> windows::core::Result<()> {
     for (key, name, v) in rows { win::write_user_key(&key, name, &v)?; }
     win::open_outside("ms-settings:defaultapps?registeredAppUser=Rusearch");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_by_kind() {
+        assert_eq!(kind(COREWEBVIEW2_PROCESS_KIND_GPU), "gpu");
+        assert_eq!(kind(COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER), "other");
+        assert_eq!(json!(by_kind(&[("own", 10 << 20), ("renderer", 3 << 20), ("renderer", 5 << 20)])), json!([{"kind": "own", "mb": 10, "n": 1}, {"kind": "renderer", "mb": 8, "n": 2}]), "in a fixed order, and none that are empty");
+    }
 }

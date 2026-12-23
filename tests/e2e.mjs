@@ -80,6 +80,8 @@ let r = await ask({ do: 'settings.get' });
 const all = r.ok?.settings ?? [];
 console.log('    ', all.length, 'settings;', r.ok?.engine, JSON.stringify(r.ok?.about), JSON.stringify(r.ok?.notes));
 ok('settings are listed', all.length > 100, r);
+const by = r.ok?.about?.memoryBy ?? [];
+ok('memory is told by kind of process', ['own', 'browser', 'renderer'].every(k => by.some(p => p.kind === k)) && Math.abs(by.reduce((s, p) => s + p.mb, 0) - r.ok?.about?.memoryMB) <= by.length, r.ok?.about);
 const engine = parseInt(r.ok?.engine?.match(/\d+/)?.[0] ?? '0');
 r = await ask({ do: 'settings.set', key: 'no.such', value: 1 });
 ok('a wrong setting is refused', r.error, r);
