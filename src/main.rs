@@ -7,6 +7,7 @@ mod address;
 mod app;
 mod blocker;
 mod bookmarks;
+mod card;
 mod crx;
 mod dns;
 mod downloads;

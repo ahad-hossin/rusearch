@@ -35,6 +35,7 @@ const FRAME: usize = 1;
 pub enum Hit {
     Frame, Tab(u32), CloseTab(u32), Sound(u32), NewTab, Run(Cmd), Address, Min, Max, Close, Space(u32), SideEdge, Divider(usize), Strip, Site(usize), Field(u32), Runtime,
     Marks, Mark(usize), MarkFolder(usize), MarkMore,
+    Profile,
 }
 
 pub struct Win {
@@ -236,6 +237,7 @@ fn layout(a: &App, w: &Win) -> Layout {
         if l.top && !hidden || right && !l.narrow && !hidden { } else { caption(&mut l, bar); end = bar.r - cw * 3.0 - 10.0 * z; }
         let y = bar.t + (bar_h - btn) / 2.0;
         let mut x = bar.l + left;
+        if !w.popup && end - x > btn * nav.len() as f32 + 160.0 * z { end -= btn; l.cells.push((Hit::Profile, Rect::at(end, y, btn, btn))); end -= 4.0 * z; }
         if !nav_here { for n in nav.iter().copied() { l.cells.push((n, Rect::at(x, y, btn, btn))); x += btn } x += 4.0 * z }
         let ah = (bar_h - 8.0 * z).min(30.0 * z).round();
         let field = Rect { l: x, t: bar.t + ((bar_h - ah) / 2.0).round(), r: end, b: bar.t + ((bar_h - ah) / 2.0).round() + ah };
@@ -380,6 +382,7 @@ fn paint(h: isize) {
         let mut marks = HashMap::new();
         for (x, _) in &l.cells { if let Hit::Mark(n) = x { let u = a.bookmarks.list[*n].url.clone(); if let Some(i) = a.icon(&u) { marks.insert(*n, i); } } }
         wall(a, &l);
+        crate::card::see(a, a.wins[at].space);
         let a = &*a;
         draw::paint(hw(h), |c, _| draw_all(a, &a.wins[at], &l, c, &icons, &tops, &marks));
     });
@@ -548,10 +551,11 @@ fn draw_all(a: &App, w: &Win, l: &Layout, c: &Canvas, icons: &HashMap<u32, std::
                 c.round(*r, radius, p.ink, 0.07 * m.glow(*hit));
                 c.text("»", *r, &Style { color: if hot { p.ink } else { p.muted }, ..ink }.align(Align::Center));
             }
+            Hit::Profile => { c.round(r.inset(z), radius, p.ink, 0.07 * m.glow(*hit)); crate::card::face(c, a, w.space, r.center((20.0 * z).round(), (20.0 * z).round())) }
             Hit::Space(id) => {
                 let on = w.space == id;
                 let d = if on { 8.0 } else { 6.0 } * z;
-                c.round(r.center(d, d), d / 2.0, if on { p.ink } else { p.muted }, if hot || on { 1.0 } else { 0.55 });
+                c.round(r.center(d, d), d / 2.0, a.space_colour(id), if hot || on { 1.0 } else { 0.55 });
             }
             _ => {}
         }
@@ -728,6 +732,13 @@ pub fn fullscreen(a: &mut App, h: isize) {
     }
     a.place(h);
     a.repaint(h);
+}
+/// Where a cell is, on the screen.
+pub fn cell(a: &App, h: isize, hit: Hit) -> Option<RECT> {
+    let r = layout(a, a.win(h)?).cells.iter().find(|(x, _)| *x == hit)?.1;
+    let mut p = POINT::default();
+    unsafe { let _ = ClientToScreen(hw(h), &mut p); }
+    Some(r.offset(p.x as f32, p.y as f32).to_rect())
 }
 /// Where the floating field goes, on the screen.
 pub fn panel_rect(a: &App, h: isize, mode: Mode) -> RECT {
@@ -908,6 +919,7 @@ impl App {
             Hit::Field(t) => { if self.active(h) != Some(t) { self.activate(t) } else { self.open_address(true) } }
             Hit::Site(n) => if let (Some(t), Some((u, _))) = (self.active(h), self.top.get(n).cloned()) { if ctrl { self.open_from(t, &u, false); } else { self.close_panel(); self.go(t, &u) } },
             Hit::Space(id) => self.go_space(id),
+            Hit::Profile => crate::card::toggle(self, h),
             Hit::Marks => self.run(Cmd::Bookmarks),
             Hit::Mark(n) => if let Some(u) = self.bookmarks.list.get(n).map(|b| b.url.clone()) { open_mark(self, h, &u, ctrl) },
             Hit::MarkFolder(_) | Hit::MarkMore => later(move || marks_menu(h, hit)),
@@ -951,11 +963,11 @@ impl App {
 }
 fn toggle_max(h: isize) { later(move || unsafe { let _ = ShowWindow(hw(h), if IsZoomed(hw(h)).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }); }) }
 
-enum Item { Line, Row(String, Box<dyn FnOnce(&mut App)>), Sub(String, Vec<Item>) }
-fn row(t: &str, f: impl FnOnce(&mut App) + 'static) -> Item { Item::Row(t.to_string(), Box::new(f)) }
+pub(crate) enum Item { Line, Row(String, Box<dyn FnOnce(&mut App)>), Sub(String, Vec<Item>) }
+pub(crate) fn row(t: &str, f: impl FnOnce(&mut App) + 'static) -> Item { Item::Row(t.to_string(), Box::new(f)) }
 
 /// Shows a menu and runs what was picked: at the pointer, or at a place in the window.
-fn menu(h: isize, items: Vec<Item>, at: Option<(i32, i32)>) {
+pub(crate) fn menu(h: isize, items: Vec<Item>, at: Option<(i32, i32)>) {
     fn fill(m: HMENU, items: Vec<Item>, leaves: &mut Vec<Box<dyn FnOnce(&mut App)>>) {
         for x in items {
             let _ = unsafe { match x {
@@ -1096,6 +1108,7 @@ fn to_client(h: HWND, l: LPARAM) -> (i32, i32) { let (x, y) = xy(l); let mut p =
 unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let h = hwnd.0 as isize;
     let zero = LRESULT(0);
+    if matches!(m, WM_SIZE | WM_MOVE | WM_DPICHANGED | WM_LBUTTONDOWN | WM_NCLBUTTONDOWN) { crate::card::close() }
     match m {
         WM_NCCALCSIZE if wp.0 != 0 => {
             let p = &mut *(lp.0 as *mut NCCALCSIZE_PARAMS);

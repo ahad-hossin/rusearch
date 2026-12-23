@@ -370,6 +370,22 @@ impl Canvas<'_> {
         let (w, h) = (r.w() / scale, r.h() / scale);
         self.part(b, Rect::at((b.w as f32 - w) / 2.0, (b.h as f32 - h) / 2.0, w, h), r, 1.0)
     }
+    /// A circle of it, cropped evenly.
+    pub fn image_round(&self, b: &Bitmap, r: Rect) {
+        if r.is_empty() || !self.sees(r) { return; }
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0, dpiY: 96.0,
+        };
+        unsafe {
+            let Ok(image) = self.rt.CreateBitmap(D2D_SIZE_U { width: b.w, height: b.h }, Some(b.px.as_ptr().cast()), b.w * 4, &props) else { return };
+            let Ok(brush) = self.rt.CreateBitmapBrush(&image, None, None) else { return };
+            let k = (r.w() / b.w as f32).max(r.h() / b.h as f32);
+            let m: [f32; 6] = [k, 0.0, 0.0, k, r.l + (r.w() - b.w as f32 * k) / 2.0, r.t + (r.h() - b.h as f32 * k) / 2.0];
+            brush.SetTransform(m.as_ptr().cast());
+            self.rt.FillEllipse(&D2D1_ELLIPSE { point: pt(r.l + r.w() / 2.0, r.t + r.h() / 2.0), radiusX: r.w() / 2.0, radiusY: r.h() / 2.0 }, &brush);
+        }
+    }
     /// Only the pixels in view are handed over, and only for this paint: keeping a
     /// Direct2D copy of every icon would double what they cost.
     fn part(&self, b: &Bitmap, src: Rect, dst: Rect, alpha: f32) {
@@ -486,13 +502,15 @@ fn rounded(r: Rect, radius: f32) -> D2D1_ROUNDED_RECT {
 pub enum Icon {
     Back, Forward, Reload, Stop, Close, Plus, Min, Max, Restore, Bookmark, BookmarkFilled, History, Download, Settings,
     Sound, Muted, Lock, Unlocked, Shield, Private, Search, Tab, Pin, Split, Moon, Puzzle, Expand, Folder, Grid, Sidebar,
+    Pencil, PersonPlus,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 30] = [
+    pub const ALL: [Icon; 32] = [
         Icon::Back, Icon::Forward, Icon::Reload, Icon::Stop, Icon::Close, Icon::Plus, Icon::Min, Icon::Max, Icon::Restore,
         Icon::Bookmark, Icon::BookmarkFilled, Icon::History, Icon::Download, Icon::Settings, Icon::Sound, Icon::Muted, Icon::Lock,
         Icon::Unlocked, Icon::Shield, Icon::Private, Icon::Search, Icon::Tab, Icon::Pin, Icon::Split, Icon::Moon, Icon::Puzzle, Icon::Expand, Icon::Folder, Icon::Grid, Icon::Sidebar,
+        Icon::Pencil, Icon::PersonPlus,
     ];
     /// A path in a 24 by 24 box, and whether it is filled.
     fn path(self) -> (&'static str, bool) {
@@ -526,6 +544,8 @@ impl Icon {
             Icon::Puzzle => "M 5 8 L 9 8 A 2.6 1 1 14 8 L 18 8 L 18 12 A 2.6 1 1 18 17 L 18 20.5 L 5 20.5 L 5 16.5 A 2.4 0 1 5 12 Z",
             Icon::Folder => "M 4 6 L 9.5 6 L 12 8.5 L 20 8.5 L 20 18.5 L 4 18.5 Z",
             Icon::Sidebar => "M 4 5 L 20 5 L 20 19 L 4 19 Z M 9.5 5 L 9.5 19",
+            Icon::Pencil => "M 4 20 L 4 16 L 15.5 4.5 L 19.5 8.5 L 8 20 Z M 13 7 L 17 11",
+            Icon::PersonPlus => "M 6.5 8 A 3.5 1 0 13.5 8 A 3.5 1 0 6.5 8 M 3.5 20 C 3.5 16.5 6.5 14.5 10 14.5 C 13.5 14.5 16.5 16.5 16.5 20 M 19.5 8 L 19.5 14 M 16.5 11 L 22.5 11",
             Icon::Grid => "M 5 5 L 10 5 L 10 10 L 5 10 Z M 14 5 L 19 5 L 19 10 L 14 10 Z M 5 14 L 10 14 L 10 19 L 5 19 Z M 14 14 L 19 14 L 19 19 L 14 19 Z",
         };
         (p, false)
