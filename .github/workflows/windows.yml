@@ -23,6 +23,10 @@ jobs:
       - name: Try the real program
         run: node tests/e2e.mjs dist/Rusearch/rusearch.exe
         timeout-minutes: 6
+      - name: Open an extension's popup
+        if: always()
+        run: node tests/popup.mjs dist/Rusearch/rusearch.exe
+        timeout-minutes: 4
       - name: Press the real buttons
         if: always()
         run: node tests/mouse.mjs dist/Rusearch/rusearch.exe shots

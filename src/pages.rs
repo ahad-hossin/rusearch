@@ -238,12 +238,17 @@ fn add_extension(tab: u32, id: Value, dir: PathBuf) {
     if !dir.join("manifest.json").is_file() { return reply(tab, id, Err("That folder has no manifest.json".into())); }
     post(move |a| {
         let Some(p) = profile7(a, tab) else { return reply(tab, id, Err(NO.into())) };
-        let back = id.clone();
-        let r = unsafe { p.AddBrowserExtension(&h(&dir.to_string_lossy()), &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |r, _| { reply(tab, back, r.map(|_| json!({})).map_err(|e| format!("Chromium refused it: {}", e.message()))); Ok(()) }))) };
+        let (back, from) = (id.clone(), dir.to_string_lossy().into_owned());
+        let r = unsafe { p.AddBrowserExtension(&h(&dir.to_string_lossy()), &ProfileAddBrowserExtensionCompletedHandler::create(Box::new(move |r, e| {
+            // Chromium keeps no word of the folder, and the toolbar needs its manifest.
+            if let (Ok(()), Some(e)) = (&r, e) { let id = web::text(|p| e.Id(p)); post(move |a| { a.state.ext_dirs.insert(id, from); a.save_state(); a.exts_changed(tab, None) }) }
+            reply(tab, back, r.map(|_| json!({})).map_err(|e| format!("Chromium refused it: {}", e.message())));
+            Ok(())
+        }))) };
         if let Err(e) = r { reply(tab, id, Err(e.message())) }
     });
 }
-fn extensions(a: &mut App, tab: u32, id: Value, m: &Value) {
+pub(crate) fn extensions(a: &mut App, tab: u32, id: Value, m: &Value) {
     let verb = t(m, "do").to_string();
     let Some(p) = profile7(a, tab).filter(|_| settings::b(K::EXTENSIONS)) else {
         return reply(tab, id, if verb == "extensions.list" { Ok(json!({"rows": [], "possible": false})) } else { Err(NO.into()) });
@@ -264,13 +269,13 @@ fn extensions(a: &mut App, tab: u32, id: Value, m: &Value) {
             e.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |r| {
                 // Only what we unpacked; a folder you loaded yourself is yours.
                 if r.is_ok() && gone.len() == 32 && gone.bytes().all(|c| c.is_ascii_lowercase()) { let _ = std::fs::remove_dir_all(store::dir().join("extensions").join(&gone)); }
-                if r.is_ok() { post(move |a| a.extension_changed(&gone, None)) }
+                if r.is_ok() { post(move |a| { a.extension_changed(&gone, None); a.exts_changed(tab, Some(&gone)) }) }
                 reply(tab, b2, r.map(|_| json!({})).map_err(|e| e.message()));
                 Ok(())
             })))
         } else {
             let it = item.clone();
-            e.Enable(on, &BrowserExtensionEnableCompletedHandler::create(Box::new(move |r| { if r.is_ok() { post(move |a| a.extension_changed(&it, Some(on))) } reply(tab, b2, r.map(|_| json!({})).map_err(|e| e.message())); Ok(()) })))
+            e.Enable(on, &BrowserExtensionEnableCompletedHandler::create(Box::new(move |r| { if r.is_ok() { post(move |a| { a.extension_changed(&it, Some(on)); a.exts_changed(tab, None) }) } reply(tab, b2, r.map(|_| json!({})).map_err(|e| e.message())); Ok(()) })))
         }
     }))) };
     if let Err(e) = r { reply(tab, id, Err(e.message())) }

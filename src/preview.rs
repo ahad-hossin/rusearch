@@ -245,7 +245,7 @@ impl App {
 fn gone(which: &[isize]) { for w in which { unsafe { let _ = DestroyWindow(hw(*w)); } } }
 
 /// Windows 11's own corners, which are smooth. False where there are none.
-fn crisp(h: HWND) -> bool {
+pub(crate) fn crisp(h: HWND) -> bool {
     let round = DWMWCP_ROUND;
     unsafe { DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4) }.is_ok()
 }

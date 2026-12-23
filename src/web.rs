@@ -183,17 +183,25 @@ pub fn round(h: HWND, w: i32, hh: i32, radius: i32) {
 }
 
 pub fn create(tab: u32, parent: HWND, profile: &str, private: bool) {
-    let Some(env) = env() else { return };
-    let hwnd = host(parent);
-    let at = hwnd.0 as isize;
+    if env().is_none() { return; }
+    let at = host(parent).0 as isize;
     trace!("tab {tab}: asks for a page");
+    controller(HWND(at as *mut _), profile, private, move |a, r| {
+        trace!("tab {tab}: has a page: {}", r.is_ok());
+        match r {
+            Ok(ctl) => a.attach(tab, ctl, HWND(at as *mut _)),
+            Err(e) => { drop_host(at); a.view_failed(tab, e) }
+        }
+    });
+}
+/// A page of Chromium's in a window of ours. `then` gets it, or why there is none.
+pub fn controller(hwnd: HWND, profile: &str, private: bool, then: impl FnOnce(&mut App, std::result::Result<ICoreWebView2Controller, String>) + 'static) {
+    let Some(env) = env() else { return };
+    let then = Rc::new(Cell::new(Some(then)));
+    let late = then.clone();
     let done = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |r, ctl| {
-        trace!("tab {tab}: has a page: {r:?}");
-        let failed = r.err().map(|e| e.to_string());
-        post(move |a| match ctl {
-            Some(ctl) => a.attach(tab, ctl, HWND(at as *mut _)),
-            None => { drop_host(at); a.view_failed(tab, failed.unwrap_or_default()) }
-        });
+        let r = ctl.ok_or_else(|| r.err().map(|e| e.to_string()).unwrap_or_default());
+        if let Some(f) = late.take() { post(move |a| f(a, r)) }
         Ok(())
     }));
     let r = unsafe {
@@ -208,7 +216,7 @@ pub fn create(tab: u32, parent: HWND, profile: &str, private: bool) {
             Err(_) => env.CreateCoreWebView2Controller(hwnd, &done),
         }
     };
-    if let Err(e) = r { drop_host(at); post(move |a| a.view_failed(tab, e.to_string())); }
+    if let Err(e) = r { if let Some(f) = then.take() { post(move |a| f(a, Err(e.to_string()))) } }
 }
 
 fn drop_host(h: isize) { app::later(move || unsafe { let _ = DestroyWindow(HWND(h as *mut _)); }) }

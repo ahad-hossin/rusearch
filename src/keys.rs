@@ -146,6 +146,7 @@ commands! {
     History "yours.history" "History" "Ctrl+H";
     Downloads "yours.downloads" "Downloads" "Ctrl+J";
     Extensions "yours.extensions" "Extensions";
+    Extension "yours.extension" "Open the first extension";
     Sites "yours.sites" "Changes to sites";
     ShieldSite "yours.shield" "Pause or resume blocking on this site";
     ClearData "yours.clear" "Clear browsing data" "Ctrl+Shift+Delete";
