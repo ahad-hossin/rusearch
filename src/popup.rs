@@ -38,6 +38,10 @@ pub struct Popup {
     ctl: Option<ICoreWebView2Controller>,
     size: (i32, i32),
     shown: bool,
+    /// Its page is there, and not the empty one every view starts with.
+    ready: bool,
+    /// Something else has the keyboard: a dialog of its own, or it is to go.
+    left: bool,
     began: Instant,
 }
 
@@ -45,7 +49,8 @@ fn hw(h: isize) -> HWND { HWND(h as *mut _) }
 
 impl App {
     pub fn popup_open(&mut self, owner: isize, opener: u32, ext: String, url: String, ubo: bool) {
-        // Pressing the icon of the one that is open has just closed it, and letting go mustn't open it again.
+        // Pressing the icon of the one that is open closes it, and letting go mustn't open it again.
+        if self.popup.as_ref().is_some_and(|p| p.ext == ext && p.owner == owner) { return self.popup_close(); }
         if self.popup_gone.take().is_some_and(|(id, at)| id == ext && at.elapsed().as_millis() < 300) { return; }
         self.popup_close();
         self.close_panel();
@@ -54,7 +59,7 @@ impl App {
         let z = win::dpi(owner) as f64 / 96.0;
         let page = self.view(opener).map(|v| v.url()).filter(|u| !u.is_empty());
         let at = win::ext_anchor(self, owner, &ext);
-        self.popup = Some(Popup { owner, wnd, ext, opener, url, at, ctl: None, size: ((LEAST * z) as i32, (LEAST * z) as i32), shown: false, began: Instant::now() });
+        self.popup = Some(Popup { owner, wnd, ext, opener, url, at, ctl: None, size: ((LEAST * z) as i32, (LEAST * z) as i32), shown: false, ready: false, left: false, began: Instant::now() });
         let profile = self.profile_of(opener);
         web::controller(hw(wnd), &profile, false, move |a, r| a.popup_attach(wnd, r, page, ubo));
     }
@@ -96,22 +101,10 @@ impl App {
             })), &mut token)?;
             web.add_WindowCloseRequested(&WindowCloseRequestedEventHandler::create(Box::new(move |_, _| { post(move |a| a.popup_shut(wnd)); Ok(()) })), &mut token)?;
             web.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_, _| { post(move |a| a.popup_shut(wnd)); Ok(()) })), &mut token)?;
-            web.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |_, _| { post(move |a| a.popup_measure(wnd)); Ok(()) })), &mut token)?;
-            web.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(&DOMContentLoadedEventHandler::create(Box::new(move |_, _| { post(move |a| a.popup_measure(wnd)); Ok(()) })), &mut token)?;
-            // Only this one key: a shortcut pressed here is not meant for the page behind.
-            ctl.add_AcceleratorKeyPressed(&AcceleratorKeyPressedEventHandler::create(Box::new(move |_, a| {
-                let Some(a) = a else { return Ok(()) };
-                let (mut kind, mut vk) = (COREWEBVIEW2_KEY_EVENT_KIND::default(), 0);
-                a.KeyEventKind(&mut kind)?;
-                a.VirtualKey(&mut vk)?;
-                if kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && vk == VK_ESCAPE.0 as u32 { a.SetHandled(true)?; post(move |a| a.popup_shut(wnd)); }
-                Ok(())
-            })), &mut token)?;
+            web.add_NavigationCompleted(&NavigationCompletedEventHandler::create(Box::new(move |_, _| { post(move |a| a.popup_ready(wnd)); Ok(()) })), &mut token)?;
+            web.cast::<ICoreWebView2_2>()?.add_DOMContentLoaded(&DOMContentLoadedEventHandler::create(Box::new(move |_, _| { post(move |a| a.popup_ready(wnd)); Ok(()) })), &mut token)?;
             let go = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |_, _| { post(move |a| a.popup_go(wnd)); Ok(()) }));
-            match page {
-                Some(page) => web.AddScriptToExecuteOnDocumentCreated(&h(&format!("({})({}, {ubo})", include_str!("../assets/scripts/popup.js").trim(), serde_json::json!(page))), &go),
-                None => { post(move |a| a.popup_go(wnd)); Ok(()) }
-            }
+            web.AddScriptToExecuteOnDocumentCreated(&h(&format!("({})({}, {ubo})", include_str!("../assets/scripts/popup.js").trim(), serde_json::json!(page))), &go)
         })();
         p.ctl = Some(ctl);
         if done.is_err() { self.popup_close() }
@@ -129,7 +122,10 @@ impl App {
         let (opener, own) = (p.opener, url.starts_with(&format!("chrome-extension://{}/", p.ext)));
         self.popup_close();
         // Its own pages and the web. Not Rusearch's pages: it is trusted no more than a site is.
-        if own || address::is_http(&url) && !url.starts_with(web::ORIGIN) { self.open_from(opener, &url, true); }
+        if own || address::is_http(&url) && address::host(&url) != address::host(web::ORIGIN) { self.open_from(opener, &url, true); }
+    }
+    fn popup_ready(&mut self, wnd: isize) {
+        if let Some(p) = self.popup.as_mut().filter(|p| p.wnd == wnd) { p.ready = true; self.popup_measure(wnd) }
     }
     fn popup_measure(&mut self, wnd: isize) {
         let Some(web) = self.popup_web(wnd) else { return };
@@ -169,8 +165,11 @@ impl App {
         later(move || unsafe { let _ = ShowWindow(hw(wnd), SW_SHOW); let _ = SetForegroundWindow(hw(wnd)); });
     }
     fn popup_tick(&mut self, wnd: isize) {
+        let Some(p) = self.popup.as_ref().filter(|p| p.wnd == wnd) else { return };
+        if p.left && !holds(wnd) { return self.popup_close(); }
+        if !p.ready { return; }
         // A page that never settles, or never answers, is shown as it is.
-        if self.popup.as_ref().is_some_and(|p| p.wnd == wnd && p.began.elapsed().as_millis() > 1000) { self.popup_show(wnd) }
+        if p.began.elapsed().as_millis() > 1000 { self.popup_show(wnd) }
         self.popup_measure(wnd);
     }
     fn popup_focus(&mut self, wnd: isize) {
@@ -178,16 +177,27 @@ impl App {
     }
     /// Its window moved or changed size, and its icon with it.
     pub fn popup_shut_for(&mut self, owner: isize) { if self.popup.as_ref().is_some_and(|p| p.owner == owner) { self.popup_close() } }
+    /// The keyboard went to a window of another program's, such as Chromium's: that may be a dialog the page asked for.
+    fn popup_left(&mut self, wnd: isize, left: bool) { if let Some(p) = self.popup.as_mut().filter(|p| p.wnd == wnd) { p.left = left } }
     fn popup_shut(&mut self, wnd: isize) { if self.popup.as_ref().is_some_and(|p| p.wnd == wnd) { self.popup_close() } }
     /// The window that owns it is in front again once it is gone, and gives the keyboard back to its page.
     pub fn popup_close(&mut self) {
         let Some(p) = self.popup.take() else { return };
         trace!("popup: closes");
         self.popup_gone = Some((p.ext, Instant::now()));
+        // Its icon was lit.
+        self.repaint(p.owner);
         if let Some(c) = p.ctl { unsafe { let _ = c.Close(); } }
         let wnd = p.wnd;
         later(move || unsafe { let _ = DestroyWindow(hw(wnd)); });
     }
+}
+
+/// Whether the window in front is this one or one that belongs to it, such as a file dialog.
+fn holds(wnd: isize) -> bool {
+    let mut h = unsafe { GetForegroundWindow() };
+    while !h.is_invalid() { if h.0 as isize == wnd { return true; } h = unsafe { GetWindow(h, GW_OWNER) }.unwrap_or_default(); }
+    false
 }
 
 fn make(owner: isize) -> Option<isize> {
@@ -217,9 +227,14 @@ unsafe extern "system" fn proc(hwnd: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_TIMER => { post(move |a| a.popup_tick(wnd)); zero }
         WM_SETFOCUS => { post(move |a| a.popup_focus(wnd)); zero }
-        WM_ACTIVATE if wp.0 & 0xffff == 0 => { post(move |a| a.popup_shut(wnd)); zero }
+        WM_ACTIVATE => {
+            let left = wp.0 & 0xffff == 0;
+            if left && lp.0 != 0 { post(move |a| a.popup_shut(wnd)) } else { post(move |a| a.popup_left(wnd, left)) }
+            zero
+        }
         // The window behind keeps the look of the one in use.
-        WM_NCACTIVATE => { if let Ok(o) = GetWindow(hwnd, GW_OWNER) { SendMessageW(o, WM_NCACTIVATE, Some(WPARAM(1)), None); } LRESULT(1) }
+        WM_NCACTIVATE => { if let Ok(o) = GetWindow(hwnd, GW_OWNER) { SendMessageW(o, WM_NCACTIVATE, Some(WPARAM(usize::from(wp.0 != 0))), None); } LRESULT(1) }
+        WM_KEYDOWN if wp.0 == VK_ESCAPE.0 as usize => { post(move |a| a.popup_shut(wnd)); zero }
         WM_CLOSE => { post(move |a| a.popup_shut(wnd)); zero }
         _ => DefWindowProcW(hwnd, m, wp, lp),
     }
