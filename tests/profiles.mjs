@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const exe = process.argv[2];
-const D = fs.mkdtempSync(path.join(os.tmpdir(), 'rusearch-profiles-'));
+let D = fs.mkdtempSync(path.join(os.tmpdir(), 'rusearch-profiles-'));
 const at = (...p) => path.join(D, ...p);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let good = 0, bad = 0;
@@ -20,7 +20,7 @@ const PORT = 9500 + Math.floor(Math.random() * 400);
 
 // What an earlier version left: no colours or pictures, one profile of its own, and one whose name is no name.
 fs.writeFileSync(at('settings.json'), JSON.stringify({ 'dns.with': 'system', 'shield.on': false, 'engine.args': [`--remote-debugging-port=${PORT}`] }));
-fs.writeFileSync(at('session.json'), JSON.stringify({ spaces: [{ id: 1, name: 'Home', profile: '' }, { id: 2, name: 'Work', profile: 'P2' }, { id: 3, name: 'Odd', profile: '..\\..\\odd' }], wins: [] }));
+fs.writeFileSync(at('session.json'), JSON.stringify({ spaces: [{ id: 1, name: 'Home', profile: '' }, { id: 2, name: 'Work', profile: 'P2' }, { id: 3, name: 'Odd', profile: '..\\..\\odd' }, { id: 4, name: 'Before', profile: 'Space4' }], wins: [] }));
 fs.writeFileSync(at('bookmarks.json'), JSON.stringify([{ url: 'https://old.example/', title: 'Old', added: 1 }]));
 fs.writeFileSync(at('history.log'), `e\t${Math.floor(Date.now() / 1000)}\t3\t0\thttps://old.example/\tOld\n`);
 
@@ -66,6 +66,7 @@ const OK = 1, CANCEL = 2;
 let first = launch(W + 'one');
 let gone = new Promise(r => first.on('exit', r));
 ok('an older session opens', await wait(() => page('/one'), 30000));
+ok('a profile from before, with sign-ins of its own, is given the bookmarks and history it used to show', await wait(() => json('bookmarks.Space4.json')?.[0]?.url === 'https://old.example/' && read('history.Space4.log').includes('https://old.example/')) && !fs.existsSync(at('bookmarks.P2.json')), fs.readdirSync(D));
 await js('/one', "document.cookie = 'who=first; max-age=9999'; 1");
 await run('yours.bookmark');
 ok('a bookmark goes beside the ones that were there', await wait(() => { const b = json('bookmarks.json'); return b?.length === 2 && b[0].url === 'https://old.example/' && b[1].url === W + 'one'; }), read('bookmarks.json'));
@@ -85,6 +86,8 @@ ok('and only its own history', r && !r.includes(W + 'one') && !r.includes('https
 r = await ask('invalid/history', { do: 'bookmarks.save', old: null, url: W + 'work', title: 'Work', folder: '' });
 ok('a bookmark made there goes in a file of its own', r.ok && await wait(() => json('bookmarks.P2.json')?.some(b => b.url === W + 'work')) && json('bookmarks.json').length === 2, [r, read('bookmarks.P2.json'), read('bookmarks.json')]);
 ok('and so do its visits', await wait(() => read('history.P2.log').includes(W + 'two')) && !read('history.P2.log').includes(W + 'one') && !read('history.log').includes(W + 'two'), [read('history.P2.log'), read('history.log')]);
+r = await ask('invalid/history', { do: 'clear', what: ['cache'], since: 'hour' });
+ok('its cache can be cleared, as the profile Chromium says it is', 'ok' in r, r);
 ok('Chromium keeps it in a folder of that name', fs.existsSync(at('EBWebView', 'WV2Profile_p2')), fs.readdirSync(at('EBWebView')));
 
 await run('spaces.previous');
@@ -98,9 +101,26 @@ ok('with the first profile\'s bookmarks', Array.isArray(r) && r.length === 2 && 
 r = await visits('invalid/bookmarks');
 ok('and its history', Array.isArray(r) && r.includes(W + 'one') && r.includes('https://old.example/') && !r.includes(W + 'two'), r);
 
+r = await ask('invalid/bookmarks', { do: 'clear', what: ['cache'], since: 'hour' });
+ok('the first profile\'s cache can be cleared too', 'ok' in r, r);
+ok('which leaves the other signed-in profile alone', await js('/one', 'document.cookie') === 'who=first');
+
+await tell(W + 'nine'); await page('/nine');
+await run('file.closeTab');
+await wait(async () => !(await pages()).some(t => t.url.includes('/nine')));
+await run('spaces.next');
+await wait(async () => await seen('invalid/history') === 'visible');
+await run('file.reopen');
+await sleep(1000);
+ok('a tab closed in one profile doesn\'t come back in another', !(await pages()).some(t => t.url.includes('/nine')) && await seen('invalid/history') === 'visible', (await pages()).map(t => t.url));
+await run('spaces.previous');
+await wait(async () => await seen('invalid/bookmarks') === 'visible');
+await run('file.reopen');
+ok('but does in its own', await page('/nine') && await wait(async () => await seen('/nine') === 'visible'), (await pages()).map(t => t.url));
+
 await run('spaces.delete');
-ok('the first profile can\'t be removed', !(await wait(() => question(first.pid), 1500)) && spaces().length === 3, spaces());
-await wait(() => spaces().length === 3 && /^P\d+$/.test(spaces()[2].profile));
+ok('the first profile can\'t be removed', !(await wait(() => question(first.pid), 1500)) && spaces().length === 4, spaces());
+await wait(() => spaces().length === 4 && /^P\d+$/.test(spaces()[2].profile));
 ok('a name that is no name was replaced, and nothing written outside', /^P\d+$/.test(spaces()[2]?.profile) && !fs.existsSync(path.join(D, '..', '..', 'odd')) && !fs.readdirSync(D).some(f => f.includes('odd')), [spaces(), fs.readdirSync(D)]);
 ok('an older session got no fields it didn\'t have', spaces().every(s => !('colour' in s) && !('picture' in s)), spaces());
 
@@ -109,13 +129,14 @@ await wait(async () => await seen('invalid/history') === 'visible');
 await run('spaces.delete');
 ok('removing asks first', await answer(first.pid, CANCEL));
 await sleep(700);
-ok('and saying no keeps everything', spaces().length === 3 && fs.existsSync(at('bookmarks.P2.json')) && fs.existsSync(at('history.P2.log')), spaces());
+ok('and saying no keeps everything', spaces().length === 4 && fs.existsSync(at('bookmarks.P2.json')) && fs.existsSync(at('history.P2.log')), spaces());
 await run('spaces.delete');
-ok('saying yes removes the profile', await answer(first.pid, OK) && await wait(() => spaces().length === 2 && !spaces().some(s => s.id === 2)), spaces());
+ok('saying yes removes the profile', await answer(first.pid, OK) && await wait(() => spaces().length === 3 && !spaces().some(s => s.id === 2)), spaces());
 ok('with its bookmarks and history', await wait(() => !fs.existsSync(at('bookmarks.P2.json')) && !fs.existsSync(at('history.P2.log'))), fs.readdirSync(D));
 ok('and its tabs', await wait(async () => !(await pages()).some(t => t.url.includes('/two') || t.url.includes('invalid/history'))), (await pages()).map(t => t.url));
 ok('the first profile keeps its own', json('bookmarks.json')?.length === 2 && read('history.log').includes(W + 'one') && read('history.log').includes('https://old.example/') && fs.existsSync(at('EBWebView', 'Default')), [read('bookmarks.json'), read('history.log')]);
-ok('and is what the window shows', await wait(async () => await seen('/one') === 'visible' || await seen('invalid/bookmarks') === 'visible'));
+ok('and is what the window shows', await wait(async () => await seen('/one') === 'visible' || await seen('/nine') === 'visible' || await seen('invalid/bookmarks') === 'visible'));
+ok('the profile from before got its copy once, and nothing since', json('bookmarks.Space4.json')?.length === 1 && !read('history.Space4.log').includes(W + 'one'), read('bookmarks.Space4.json'));
 
 await sleep(2200);
 console.log('     before quitting:', fs.existsSync(at('EBWebView', 'WV2Profile_p2')) ? 'Chromium still has the folder' : 'Chromium deleted the folder itself', JSON.stringify(json('state.json')?.gone));
@@ -128,6 +149,29 @@ ok('and nothing of the first profile', fs.existsSync(at('EBWebView', 'Default'))
 await tell(W + 'one');
 ok('whose sign-in is still there', await page('/one') &&await wait(async () => await js('/one', 'document.cookie') === 'who=first'), await js('/one', 'document.cookie'));
 await run('file.quit'); await Promise.race([gone, sleep(12000)]);
+try { fs.rmSync(D, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch {}
+
+// A session cut short, as a full disk or a crash leaves one, with a profile it no longer names.
+D = fs.mkdtempSync(path.join(os.tmpdir(), 'rusearch-profiles-'));
+const CUT = '{"spaces":[{"id":1,"name":"Home","profile":""},{"id":7,"na';
+const KEPT = JSON.stringify([{ url: 'https://kept.example/', title: 'Kept', added: 1 }]);
+fs.writeFileSync(at('settings.json'), JSON.stringify({ 'dns.with': 'system', 'shield.on': false, 'engine.args': [`--remote-debugging-port=${PORT}`] }));
+fs.writeFileSync(at('session.json'), CUT);
+fs.writeFileSync(at('bookmarks.P7.json'), KEPT);
+fs.writeFileSync(at('history.P7.log'), `e\t${Math.floor(Date.now() / 1000)}\t3\t0\thttps://kept.example/\tKept\n`);
+first = launch(W + 'cut'); gone = new Promise(r => first.on('exit', r));
+ok('a session that makes no sense still opens', await wait(() => page('/cut'), 30000));
+ok('it is set aside as it was', await wait(() => read('session.json.damaged') === CUT), read('session.json.damaged'));
+ok('the profile it no longer names comes back, with its files as they were', await wait(() => spaces().some(s => s.profile === 'P7')) && read('bookmarks.P7.json') === KEPT && read('history.P7.log').includes('kept.example'), [spaces(), fs.readdirSync(D)]);
+await run('spaces.new');
+const field = await wait(async () => +(await say(`$h=[IntPtr]0; $o=[uint32]0; do { $h=[U]::FindWindowEx([IntPtr]0,$h,'RusearchPanel',[NullString]::Value); [void][U]::GetWindowThreadProcessId($h,[ref]$o) } while ($h -ne 0 -and $o -ne ${first.pid}); [int64][U]::FindWindowEx($h,[IntPtr]0,'EDIT',[NullString]::Value)`)) || 0);
+await sleep(400);
+for (const c of 'Crash') await say(`[void][U]::PostMessage([IntPtr]${field},0x102,[IntPtr]${c.charCodeAt(0)},[IntPtr]0)`);
+await say(`[void][U]::PostMessage([IntPtr]${field},0x100,[IntPtr]13,[IntPtr]0)`);
+await sleep(700);
+first.kill();
+await Promise.race([gone, sleep(5000)]);
+ok('a profile is in the session as soon as it is made, whatever happens next', field && spaces().some(s => s.name === 'Crash' && /^P\d+$/.test(s.profile)) && spaces().some(s => s.profile === 'P7'), [field, spaces()]);
 ps.stdin.end();
 server.close();
 try { fs.rmSync(D, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch {}

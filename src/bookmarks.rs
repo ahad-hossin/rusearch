@@ -48,7 +48,7 @@ impl Bookmarks {
     /// The bookmarks of the first profile, which is "", or of another.
     pub fn load(profile: &str) -> Bookmarks {
         let mut b = Bookmarks { list: vec![], file: profiles::file("bookmarks", "json", profile).unwrap_or_default() };
-        if !b.file.is_empty() { b.list = read_or_keep(&b.file()); }
+        if !b.file.is_empty() { match read_or_keep(&b.file()) { Some(l) => b.list = l, None => b.file.clear() } }
         b
     }
     #[cfg(not(test))]
@@ -229,10 +229,11 @@ pub fn fit(widths: &[f32], room: f32, more_w: f32) -> usize {
     widths.iter().take_while(|w| { used += **w; used <= room - more_w }).count()
 }
 
-/// A list from one of our files. One that can't be read is set aside, not written over.
-fn read_or_keep(file: &str) -> Vec<Bookmark> {
-    let Some(data) = store::read(file) else { return vec![] };
-    serde_json::from_slice(&data).unwrap_or_else(|_| { store::write(&format!("{file}.damaged"), data); vec![] })
+/// A list from one of our files. One that makes no sense is set aside, not written over.
+/// None for one that is there and can't be opened: it is left alone, and so nothing is saved over it.
+fn read_or_keep(file: &str) -> Option<Vec<Bookmark>> {
+    let Some(data) = store::look(file).ok()? else { return Some(vec![]) };
+    Some(serde_json::from_slice(&data).unwrap_or_else(|_| { store::write(&format!("{file}.damaged"), data); vec![] }))
 }
 
 fn name(title: &str, url: &str) -> String {
@@ -351,6 +352,15 @@ mod tests {
 
     fn row(b: &Bookmark) -> (&str, &str, &str, u64) { (&b.title, &b.url, &b.folder, b.added) }
 
+    #[test]
+    fn a_file_that_cannot_be_opened_is_left_alone() {
+        store::test_init();
+        // A folder in the file's place stands in for a file another program holds.
+        let held = Bookmarks { list: vec![], file: "bookmarks.Held.json".into() }.file();
+        std::fs::create_dir_all(store::dir().join(&held)).unwrap();
+        assert_eq!(read_or_keep(&held), None);
+        assert_eq!(read_or_keep(&(held + ".none")), Some(vec![]));
+    }
     #[test]
     fn profiles_stay_apart() {
         store::test_init();

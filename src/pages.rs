@@ -210,6 +210,8 @@ fn clear(a: &mut App, tab: u32, id: Value, m: &Value) {
     let what: Vec<&str> = m["what"].as_array().map(|x| x.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
     let since = match t(m, "since") { "hour" => Some(3600), "day" => Some(86400), "week" => Some(7 * 86400), "all" => None, _ => return reply(tab, id, Err("Since when?".into())) }.map(|s| app::now().saturating_sub(s));
     // This profile's only: the others have their own, and their own page to clear it from.
+    // Asked a moment ago by a tab that has gone since: there is no saying whose it would clear.
+    if !a.tabs.contains_key(&tab) { return; }
     let key = a.key_of(tab);
     if what.contains(&"history") {
         a.own_of_mut(tab).history.clear(since);

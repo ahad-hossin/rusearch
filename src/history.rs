@@ -73,7 +73,12 @@ impl History {
 
     fn load_from(file: &str) -> History {
         let mut h = History { list: vec![], lines: 0, file: file.into(), ticking: (0, 0) };
-        let Some(data) = store::read(file) else { return h };
+        let data = match store::look(file) {
+            Ok(Some(d)) => d,
+            Ok(None) => return h,
+            // There, and held by another program: with no name nothing is written, so nothing is lost.
+            Err(_) => { h.file.clear(); return h }
+        };
         // What follows the last line end was cut short.
         let whole = memchr::memrchr(b'\n', &data).map_or(0, |i| i + 1);
         let most = memchr::memchr_iter(b'\n', &data[..whole]).count();
@@ -294,6 +299,16 @@ mod tests {
         assert_eq!(urls(again.search("bÉ B.com", 9, 0)), ["https://b.com/x"]);
         assert!(again.search("a.com nope", 9, 0).is_empty());
         assert_eq!(urls(h.search("com", 1, 1)), ["https://app.com/#/inbox"]);
+    }
+    #[test]
+    fn a_file_that_cannot_be_opened_is_never_written() {
+        store::test_init();
+        std::fs::create_dir_all(store::dir().join("h-held")).unwrap();
+        let mut h = History::load_from("h-held");
+        h.visit("https://a.com/", "A", false, 1);
+        assert!(h.file.is_empty() && h.len() == 1);
+        store::flush();
+        assert!(store::dir().join("h-held").is_dir());
     }
     #[test]
     fn survives_a_damaged_file() {

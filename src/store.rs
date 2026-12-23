@@ -33,20 +33,32 @@ pub fn init(dir: PathBuf) {
 
 pub fn dir() -> &'static Path { DIR.get().map_or(Path::new("."), |d| d) }
 
-/// A file as it stands, queued changes included.
-pub fn read(name: &str) -> Option<Vec<u8>> {
+/// A file as it stands, queued changes included. One that isn't there and one that can't be read are both None.
+pub fn read(name: &str) -> Option<Vec<u8>> { look(name).ok().flatten() }
+/// The same, telling a file that isn't there, which is `Ok(None)`, from one that can't be read: that one must not be written over.
+pub fn look(name: &str) -> io::Result<Option<Vec<u8>>> {
     // Only this file's own changes are worth waiting for.
     let waiting = {
         let q = queue();
         match q.owed.get(name) {
-            Some(Owed::Whole(b)) => return Some(b.clone()),
-            Some(Owed::Gone) => return None,
+            Some(Owed::Whole(b)) => return Ok(Some(b.clone())),
+            Some(Owed::Gone) => return Ok(None),
             Some(Owed::More(_)) => true,
             None => q.writing.iter().any(|w| w == name),
         }
     };
     if waiting { flush(); }
-    fs::read(dir().join(name)).ok()
+    let path = dir().join(name);
+    // Another program may hold it for a moment. One that keeps holding it is not an empty file.
+    let mut tries = 0;
+    loop {
+        match fs::read(&path) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) if tries < 5 => { tries += 1; std::thread::sleep(Duration::from_millis(40)); }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 pub fn write(name: &str, bytes: Vec<u8>) { change(name, |_| Owed::Whole(bytes)) }
@@ -209,6 +221,14 @@ mod tests {
         assert_eq!(read("a"), None);
         remove("a");
         flush();
+    }
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_one_that_is_not_there() {
+        test_init();
+        assert!(matches!(look("nowhere"), Ok(None)));
+        fs::create_dir_all(dir().join("unreadable")).unwrap();
+        assert!(look("unreadable").is_err());
+        assert_eq!(read("unreadable"), None);
     }
     #[test]
     fn lands_by_itself() {
