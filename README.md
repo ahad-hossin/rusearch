@@ -15,7 +15,17 @@ Your data goes to `%LOCALAPPDATA%\Rusearch`, or to a folder called `data` beside
 
 ## What it does
 
-- Tabs down the side or across the top, pins, split view with up to four pages, spaces with their own sign-ins, private tabs
+- Tabs down the side or across the top, pins, split view with up to four pages, profiles, private tabs. A button hides the tabs
+  at the side (`Ctrl+Shift+S`)
+- Profiles are switched in the same window, from the avatar on the toolbar or with `Ctrl+Alt+Up` / `Down`. Each can have its own
+  sign-ins, tabs, bookmarks, history and extensions, and a colour or picture. Settings, shortcuts, per-site changes and downloads
+  are shared. Removing a profile deletes for good what no other profile shares; the first can't be removed
+- The address field is as wide as the toolbar. `Address in the middle` brings the narrow one back
+- A bookmark bar, hidden while there are no bookmarks: folders open as menus, `»` holds what doesn't fit. `Ctrl+Shift+B`
+- Extensions have icons on the toolbar, with their popups, and a puzzle button lists them. The limits: one that only reacts to a
+  click on its icon, without a popup, opens its options instead; there are no number badges; one whose background page asks for
+  the active tab itself may get the wrong one; one loaded from a folder before this version shows its icon only after being
+  added again
 - One field for addresses, searches, open tabs, bookmarks, history and commands (`Ctrl+L`, `Ctrl+K`)
 - Link previews: `Alt` and a click opens the page in a card over the one you're on. Close it, keep it as a tab, or put it beside
   the page. `Settings › Tabs › Previews` can make it a plain click, for other sites or for every link
@@ -74,6 +84,8 @@ With Rust (MSVC) and the Windows SDK:
     ./tools/fetch-ublock.ps1 target/release/extensions
     cargo test
     node tests/e2e.mjs target/release/rusearch.exe
+    node tests/popup.mjs target/release/rusearch.exe
+    node tests/profiles.mjs target/release/rusearch.exe
 
 ## Licence
 
