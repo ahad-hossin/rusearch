@@ -1,0 +1,29 @@
+name: Probe
+on: { push: { branches: ['claude/**'], paths: ['.github/workflows/probe.yml'] } }
+permissions: { contents: read, actions: read }
+jobs:
+  http:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { name: Rusearch-windows-x64, path: dist, run-id: 51255215898, github-token: '${{ github.token }}' }
+      - name: Try
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          t() { node tests/http.mjs dist/Rusearch/rusearch.exe "$1" || true; }
+          t '{}'
+          t '{"privacy.https":false}'
+          t '{"privacy.https":false,"shield.on":false,"engine.args":["--disable-features=HttpsFirstBalancedModeAutoEnable"]}'
+          t '{"privacy.https":false,"shield.on":false,"engine.args":["--disable-features=HttpsFirstBalancedMode,HttpsFirstBalancedModeAutoEnable,HttpsFirstModeV2ForEngagedSites,HttpsFirstModeV2ForTypicallySecureUsers,HttpsUpgrades"]}'
+          t '{"privacy.https":false,"shield.on":false,"privacy.smartscreen":false}'
+      - name: Names
+        if: always()
+        shell: bash
+        timeout-minutes: 4
+        run: |
+          f=$(ls -d "/c/Program Files (x86)/Microsoft/EdgeWebView/Application/"*/msedge.dll | tail -1); ls -la "$f"
+          grep -aoE '(ms[A-Z][A-Za-z]*)?(Https?(First|Only|Upgrade|Warning)|AutomaticHttps|SecureConnections)[A-Za-z0-9]{0,50}' "$f" | sort -u | head -80
